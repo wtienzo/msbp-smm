@@ -38,7 +38,7 @@ export default async function LoginPage(props: {
   const showDemoAccounts = isDemoModeEnabled();
 
   return (
-    <main className="min-h-screen bg-[#f8faf9] px-4 py-12 text-[#111827] flex items-center justify-center">
+    <main className="min-h-screen bg-[#F7F6F2] px-4 py-12 text-[#171918] flex items-center justify-center">
       <LoginFormClient
         demoAccounts={showDemoAccounts ? DEMO_ACCOUNTS : null}
         nextPath={nextPath}

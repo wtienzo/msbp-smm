@@ -93,16 +93,16 @@ export function LoginFormClient({
 
   return (
     <div className="w-full max-w-md">
-      <div className="rounded-2xl border border-[#e5e7eb] bg-white p-8 shadow-sm space-y-6">
+      <div className="rounded-2xl border border-[#E4E1D9] bg-[#FFFFFF] p-8 shadow-sm space-y-6">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#047857] text-white">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#135D3F] text-[#FFFFFF]">
             <Video className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
-            <h1 className="text-xl font-semibold tracking-tight text-[#111827]">
+            <h1 className="text-xl font-semibold tracking-tight text-[#171918]">
               Sign in to MSBP Social Media Manager
             </h1>
-            <p className="text-xs text-[#4b5563]">
+            <p className="text-xs text-[#585F5B]">
               Tenant-isolated workspace access for vertical video marketing
             </p>
           </div>
@@ -123,7 +123,7 @@ export function LoginFormClient({
               <div>
                 <label
                   htmlFor="login-email"
-                  className="mb-1.5 block text-xs font-medium text-[#374151]"
+                  className="mb-1.5 block text-xs font-medium text-[#171918]"
                 >
                   Work email
                 </label>
@@ -136,14 +136,14 @@ export function LoginFormClient({
                   placeholder="you@yourbusiness.com"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="w-full rounded-lg border border-[#d1d5db] bg-white px-3.5 py-2.5 text-sm text-[#111827] placeholder:text-[#9ca3af] transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#047857]"
+                  className="w-full rounded-lg border border-[#E4E1D9] bg-[#FFFFFF] px-3.5 py-2.5 text-sm text-[#171918] placeholder:text-[#585F5B]/70 transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#135D3F]"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="login-password"
-                  className="mb-1.5 block text-xs font-medium text-[#374151]"
+                  className="mb-1.5 block text-xs font-medium text-[#171918]"
                 >
                   Password
                 </label>
@@ -156,13 +156,13 @@ export function LoginFormClient({
                   placeholder="Enter your password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="w-full rounded-lg border border-[#d1d5db] bg-white px-3.5 py-2.5 text-sm text-[#111827] placeholder:text-[#9ca3af] transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#047857]"
+                  className="w-full rounded-lg border border-[#E4E1D9] bg-[#FFFFFF] px-3.5 py-2.5 text-sm text-[#171918] placeholder:text-[#585F5B]/70 transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#135D3F]"
                 />
               </div>
             </>
           ) : (
             <fieldset className="space-y-2.5">
-              <legend className="text-xs font-medium text-[#374151]">
+              <legend className="text-xs font-medium text-[#171918]">
                 Choose a workspace to open
               </legend>
               <div className="space-y-2">
@@ -171,8 +171,8 @@ export function LoginFormClient({
                     key={ws.id}
                     className={`flex items-center gap-3 rounded-lg border p-3 cursor-pointer transition-colors motion-reduce:transition-none ${
                       selectedSlug === ws.slug
-                        ? "border-[#047857] bg-[#ecfdf5]"
-                        : "border-[#e5e7eb] bg-white hover:border-[#9ca3af]"
+                        ? "border-[#135D3F] bg-[#EAF4EE]"
+                        : "border-[#E4E1D9] bg-[#FFFFFF] hover:border-[#585F5B]"
                     }`}
                   >
                     <input
@@ -181,17 +181,17 @@ export function LoginFormClient({
                       value={ws.slug}
                       checked={selectedSlug === ws.slug}
                       onChange={() => setSelectedSlug(ws.slug)}
-                      className="h-4 w-4 accent-[#047857] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#047857]"
+                      className="h-4 w-4 accent-[#135D3F] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#135D3F]"
                     />
                     <Building2
-                      className="h-4 w-4 text-[#047857]"
+                      className="h-4 w-4 text-[#135D3F]"
                       aria-hidden="true"
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="text-sm font-medium text-[#111827] truncate">
+                      <div className="text-sm font-medium text-[#171918] truncate">
                         {ws.name}
                       </div>
-                      <div className="text-xs text-[#6b7280] font-mono">
+                      <div className="text-xs text-[#585F5B] font-mono">
                         {ws.slug}
                       </div>
                     </div>
@@ -205,7 +205,7 @@ export function LoginFormClient({
                   setSelectedSlug("");
                   setError(null);
                 }}
-                className="text-xs font-medium text-[#047857] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#047857] rounded"
+                className="text-xs font-medium text-[#135D3F] hover:text-[#0E4A31] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#135D3F] rounded"
               >
                 Use a different account
               </button>
@@ -215,7 +215,7 @@ export function LoginFormClient({
           <button
             type="submit"
             disabled={loading}
-            className="w-full rounded-lg bg-[#047857] px-4 py-2.5 text-sm font-medium text-white transition-colors motion-reduce:transition-none hover:bg-[#065f46] disabled:opacity-60 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#047857]"
+            className="w-full rounded-lg bg-[#135D3F] px-4 py-2.5 text-sm font-medium text-[#FFFFFF] transition-colors motion-reduce:transition-none hover:bg-[#0E4A31] disabled:opacity-60 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#135D3F]"
           >
             {loading
               ? "Signing in..."
@@ -228,11 +228,11 @@ export function LoginFormClient({
         {demoAccounts && demoAccounts.length > 0 && !workspaceOptions && (
           <div
             data-testid="demo-accounts-panel"
-            className="border-t border-[#e5e7eb] pt-5 space-y-2.5"
+            className="border-t border-[#E4E1D9] pt-5 space-y-2.5"
           >
-            <div className="flex items-center gap-1.5 text-xs font-medium text-[#4b5563]">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-[#585F5B]">
               <ShieldCheck
-                className="h-3.5 w-3.5 text-[#047857]"
+                className="h-3.5 w-3.5 text-[#135D3F]"
                 aria-hidden="true"
               />
               Demo accounts (non-production mode)
@@ -246,19 +246,19 @@ export function LoginFormClient({
                     setEmail(acct.email);
                     setPassword(acct.password);
                   }}
-                  className={`w-full rounded-lg border p-2.5 text-left transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#047857] ${
+                  className={`w-full rounded-lg border p-2.5 text-left transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#135D3F] ${
                     email === acct.email
-                      ? "border-[#047857] bg-[#ecfdf5]"
-                      : "border-[#e5e7eb] bg-[#f9fafb] hover:border-[#9ca3af]"
+                      ? "border-[#135D3F] bg-[#EAF4EE]"
+                      : "border-[#E4E1D9] bg-[#F7F6F2] hover:border-[#585F5B]"
                   }`}
                 >
-                  <div className="flex items-center justify-between text-xs font-semibold text-[#111827]">
+                  <div className="flex items-center justify-between text-xs font-semibold text-[#171918]">
                     <span>{acct.label}</span>
-                    <span className="font-mono font-normal text-[#6b7280]">
+                    <span className="font-mono font-normal text-[#585F5B]">
                       {acct.email}
                     </span>
                   </div>
-                  <div className="mt-0.5 text-[11px] text-[#4b5563]">
+                  <div className="mt-0.5 text-[11px] text-[#585F5B]">
                     {acct.roleNote}
                   </div>
                 </button>
