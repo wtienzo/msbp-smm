@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -218,6 +218,7 @@ export function TrendRadarWorkspace({
   );
   const [loadingGraph, setLoadingGraph] = useState(false);
   const [copiedBundle, setCopiedBundle] = useState(false);
+  const graphAbortRef = useRef<AbortController | null>(null);
 
   // Feed refresh & feedback
   const [refreshingFeeds, setRefreshingFeeds] = useState(false);
@@ -258,6 +259,13 @@ export function TrendRadarWorkspace({
   const [watchNotes, setWatchNotes] = useState("");
   const [watchSubmitting, setWatchSubmitting] = useState(false);
   const [watchError, setWatchError] = useState<string | null>(null);
+
+  // Abort any in-flight category graph request on unmount
+  useEffect(() => {
+    return () => {
+      graphAbortRef.current?.abort();
+    };
+  }, []);
 
   // Close open drawers with Escape
   useEffect(() => {
@@ -313,6 +321,10 @@ export function TrendRadarWorkspace({
   );
 
   const handleHashtagCategoryChange = async (nextCategoryId: string) => {
+    graphAbortRef.current?.abort();
+    const controller = new AbortController();
+    graphAbortRef.current = controller;
+
     setHashtagCategoryFilter(nextCategoryId);
     setLoadingGraph(true);
     try {
@@ -320,22 +332,56 @@ export function TrendRadarWorkspace({
         nextCategoryId === "all"
           ? "/api/v1/hashtags/graph"
           : `/api/v1/hashtags/graph?categoryId=${encodeURIComponent(nextCategoryId)}`;
-      const res = await fetch(url, { cache: "no-store" });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          nodes: HashtagGraphNode[];
-          edges: HashtagGraphEdge[];
+      const res = await fetch(url, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+
+      if (graphAbortRef.current !== controller) return;
+
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as {
+          detail?: string;
         };
-        setGraph({ nodes: data.nodes, edges: data.edges });
-        if (
-          !selectedTagId ||
-          !data.nodes.some((n) => n.id === selectedTagId)
-        ) {
-          setSelectedTagId(pickInitialSelectedNodeId(data.nodes, data.edges));
-        }
+        if (graphAbortRef.current !== controller) return;
+        setBannerMessage({
+          kind: "error",
+          text:
+            body.detail ??
+            "Unable to load the hashtag graph for that category.",
+        });
+        return;
+      }
+
+      const data = (await res.json()) as {
+        nodes: HashtagGraphNode[];
+        edges: HashtagGraphEdge[];
+      };
+      if (graphAbortRef.current !== controller) return;
+
+      setGraph({ nodes: data.nodes, edges: data.edges });
+      setSelectedTagId((prev) =>
+        prev && data.nodes.some((n) => n.id === prev)
+          ? prev
+          : pickInitialSelectedNodeId(data.nodes, data.edges)
+      );
+    } catch (error) {
+      if (
+        controller.signal.aborted ||
+        (error instanceof DOMException && error.name === "AbortError")
+      ) {
+        return;
+      }
+      if (graphAbortRef.current === controller) {
+        setBannerMessage({
+          kind: "error",
+          text: "Network error while loading the hashtag graph.",
+        });
       }
     } finally {
-      setLoadingGraph(false);
+      if (graphAbortRef.current === controller) {
+        setLoadingGraph(false);
+      }
     }
   };
 
@@ -521,12 +567,12 @@ export function TrendRadarWorkspace({
       const body = (await res.json().catch(() => ({}))) as {
         trend?: TrendSignalItem;
         detail?: string;
-        validationErrors?: Array<{ field: string; reason: string }>;
+        validation_errors?: Array<{ field: string; reason: string }>;
       };
 
       if (!res.ok || !body.trend) {
         setCaptureError(
-          body.validationErrors?.[0]?.reason ??
+          body.validation_errors?.[0]?.reason ??
             body.detail ??
             "Unable to save trend signal."
         );
@@ -584,12 +630,12 @@ export function TrendRadarWorkspace({
       const body = (await res.json().catch(() => ({}))) as {
         hashtag?: TrackedHashtagItem;
         detail?: string;
-        validationErrors?: Array<{ field: string; reason: string }>;
+        validation_errors?: Array<{ field: string; reason: string }>;
       };
 
       if (!res.ok || !body.hashtag) {
         setWatchError(
-          body.validationErrors?.[0]?.reason ??
+          body.validation_errors?.[0]?.reason ??
             body.detail ??
             "Unable to add hashtag to watchlist."
         );
@@ -1195,30 +1241,25 @@ export function TrendRadarWorkspace({
         )}
       </div>
 
-      {/* PANEL 1: General Trends */}
-      {activeTab === "general" && (
-        <section
-          id="panel-general"
-          role="tabpanel"
-          aria-labelledby="tab-general"
-          className="space-y-4"
-        >
-          <div className="card-surface flex flex-wrap items-center gap-3 rounded-xl p-4">
-            <div className="relative min-w-[220px] flex-1">
-              <Search
-                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                aria-label="Search trend signals"
-                value={trendSearch}
-                onChange={(e) => setTrendSearch(e.target.value)}
-                placeholder="Search titles, summaries, or #hashtags..."
-                className="input-field !pl-9"
-              />
-            </div>
+      {/* Shared Trend Filter Bar (rendered in both General trends & Category trends) */}
+      {(activeTab === "general" || activeTab === "category") && (
+        <div className="card-surface flex flex-wrap items-center gap-3 rounded-xl p-4">
+          <div className="relative min-w-[220px] flex-1">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              aria-label="Search trend signals"
+              value={trendSearch}
+              onChange={(e) => setTrendSearch(e.target.value)}
+              placeholder="Search titles, summaries, or #hashtags..."
+              className="input-field !pl-9"
+            />
+          </div>
 
+          {activeTab === "general" && (
             <select
               aria-label="Filter trend scope"
               value={generalScopeFilter}
@@ -1233,47 +1274,77 @@ export function TrendRadarWorkspace({
               <option value="all">All scopes</option>
               <option value="hashtag">Hashtag signals</option>
             </select>
+          )}
 
-            <select
-              aria-label="Filter trend source"
-              value={trendSourceFilter}
-              onChange={(e) => setTrendSourceFilter(e.target.value)}
-              className="input-field !w-auto"
+          <select
+            aria-label="Filter trend source"
+            value={trendSourceFilter}
+            onChange={(e) => setTrendSourceFilter(e.target.value)}
+            className="input-field !w-auto"
+          >
+            <option value="all">All sources</option>
+            <option value="google_trends">Google Trends</option>
+            <option value="google_news">Google News</option>
+            <option value="youtube">YouTube</option>
+            <option value="reddit">Reddit</option>
+            <option value="manual">Manual</option>
+          </select>
+
+          <select
+            aria-label="Filter trend status"
+            value={trendStatusFilter}
+            onChange={(e) =>
+              setTrendStatusFilter(
+                e.target.value as "active" | "dismissed" | "all"
+              )
+            }
+            className="input-field !w-auto"
+          >
+            <option value="active">Active</option>
+            <option value="dismissed">Dismissed</option>
+            <option value="all">All statuses</option>
+          </select>
+
+          <select
+            aria-label="Sort trends"
+            value={trendSort}
+            onChange={(e) => setTrendSort(e.target.value as TrendSortMode)}
+            className="input-field !w-auto"
+          >
+            <option value="velocity">Highest velocity</option>
+            <option value="recent">Most recent</option>
+          </select>
+
+          {(trendSearch.trim() !== "" ||
+            trendSourceFilter !== "all" ||
+            trendStatusFilter !== "active" ||
+            (activeTab === "general" && generalScopeFilter !== "general")) && (
+            <button
+              type="button"
+              onClick={() => {
+                setTrendSearch("");
+                setTrendSourceFilter("all");
+                setTrendStatusFilter("active");
+                if (activeTab === "general") {
+                  setGeneralScopeFilter("general");
+                }
+              }}
+              className="btn-secondary !px-3 !py-2 !text-xs"
             >
-              <option value="all">All sources</option>
-              <option value="google_trends">Google Trends</option>
-              <option value="google_news">Google News</option>
-              <option value="youtube">YouTube</option>
-              <option value="reddit">Reddit</option>
-              <option value="manual">Manual</option>
-            </select>
+              Clear filters
+            </button>
+          )}
+        </div>
+      )}
 
-            <select
-              aria-label="Filter trend status"
-              value={trendStatusFilter}
-              onChange={(e) =>
-                setTrendStatusFilter(
-                  e.target.value as "active" | "dismissed" | "all"
-                )
-              }
-              className="input-field !w-auto"
-            >
-              <option value="active">Active</option>
-              <option value="dismissed">Dismissed</option>
-              <option value="all">All statuses</option>
-            </select>
-
-            <select
-              aria-label="Sort trends"
-              value={trendSort}
-              onChange={(e) => setTrendSort(e.target.value as TrendSortMode)}
-              className="input-field !w-auto"
-            >
-              <option value="velocity">Highest velocity</option>
-              <option value="recent">Most recent</option>
-            </select>
-          </div>
-
+      {/* PANEL 1: General Trends */}
+      {activeTab === "general" && (
+        <section
+          id="panel-general"
+          role="tabpanel"
+          aria-labelledby="tab-general"
+          className="space-y-4"
+        >
           {filteredGeneralTrends.length === 0 ? (
             <div className="card-surface rounded-xl border-dashed p-10 text-center">
               <p className="text-sm font-medium text-[var(--ink)]">
@@ -1380,11 +1451,12 @@ export function TrendRadarWorkspace({
           {filteredCategoryTrends.length === 0 ? (
             <div className="card-surface rounded-xl border-dashed p-10 text-center">
               <p className="text-sm font-medium text-[var(--ink)]">
-                No signals in this category yet
+                No signals in this category match your current filters
               </p>
               <p className="mt-1 text-xs text-[var(--ink-secondary)]">
-                Refresh feeds to pull Google News, Reddit, and YouTube trends
-                for this category, or capture a trend manually.
+                Clear active filters, refresh feeds to pull Google News, Reddit,
+                and YouTube trends for this category, or capture a trend
+                manually.
               </p>
             </div>
           ) : (

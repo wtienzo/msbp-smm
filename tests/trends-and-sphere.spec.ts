@@ -148,6 +148,7 @@ test.describe("Trend & Hashtag Radar UI (/trends) and 3D Tag Cloud Sphere", () =
     // Switch to Category trends and filter by workspace category pills
     await categoryTab.click();
     await expect(categoryTab).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByLabel(/search trend signals/i)).toBeVisible();
 
     const restaurantsPill = page.getByRole("button", {
       name: /^restaurants/i,
