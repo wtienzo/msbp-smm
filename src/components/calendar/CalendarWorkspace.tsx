@@ -91,6 +91,7 @@ export interface CalendarWorkspaceProps {
   };
   initialCampaignId: string;
   initialPostId: string | null;
+  initialNowIso: string;
 }
 
 interface ApiProblemBody {
@@ -235,16 +236,66 @@ function formatDateTime(iso: string, timezone: string): string {
   }
 }
 
-function dateKeyLocal(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+function dateKeyInTimeZone(date: Date, timezone: string): string {
+  if (Number.isNaN(date.getTime())) return "1970-01-01";
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(date);
+  } catch {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "UTC",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(date);
+  }
 }
 
-function defaultScheduleDateTimeLocal(): string {
-  const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
-  d.setMinutes(0, 0, 0);
+function parseDateKeyToUtcDate(dateKey: string): Date {
+  const [y, m, d] = dateKey.split("-").map((v) => Number.parseInt(v, 10));
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) {
+    return new Date(Date.UTC(2026, 0, 1));
+  }
+  return new Date(Date.UTC(y, m - 1, d));
+}
+
+function dateKeyUtc(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
+}
+
+function defaultScheduleDateTimeInTimeZone(
+  nowIso: string,
+  timezone: string
+): string {
+  const baseMs = Date.parse(nowIso);
+  const target = new Date(
+    (Number.isNaN(baseMs) ? 0 : baseMs) + 24 * 60 * 60 * 1000
+  );
+  const formatInZone = (tz: string) => {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(target);
+    const get = (type: string) =>
+      parts.find((p) => p.type === type)?.value ?? "00";
+    const rawHour = get("hour");
+    const hour = rawHour === "24" ? "00" : rawHour;
+    return `${get("year")}-${get("month")}-${get("day")}T${hour}:00`;
+  };
+  try {
+    return formatInZone(timezone);
+  } catch {
+    return formatInZone("UTC");
+  }
 }
 
 function probeLocalVideoMetadata(file: File): Promise<{
@@ -317,14 +368,22 @@ export function CalendarWorkspace({
   storageStatus,
   initialCampaignId,
   initialPostId,
+  initialNowIso,
 }: CalendarWorkspaceProps) {
   const canEdit =
     currentUser.role === "workspace_admin" || currentUser.role === "marketer";
 
+  const todayKey = useMemo(
+    () => dateKeyInTimeZone(new Date(initialNowIso), workspace.timezone),
+    [initialNowIso, workspace.timezone]
+  );
+
   const [posts, setPosts] = useState<CalendarPostItem[]>(initialPosts);
   const [viewMode, setViewMode] = useState<"calendar" | "queue">("calendar");
   const [calendarSpan, setCalendarSpan] = useState<"month" | "week">("month");
-  const [anchorDate, setAnchorDate] = useState<Date>(() => new Date());
+  const [anchorDate, setAnchorDate] = useState<Date>(() =>
+    parseDateKeyToUtcDate(todayKey)
+  );
 
   // Filters
   const [platformFilter, setPlatformFilter] = useState<string>("all");
@@ -359,8 +418,8 @@ export function CalendarWorkspace({
   const [newPlatform, setNewPlatform] = useState<SmmPlatform>("youtube_shorts");
   const [newTitle, setNewTitle] = useState("");
   const [newCampaignId, setNewCampaignId] = useState(initialCampaignId);
-  const [newScheduledFor, setNewScheduledFor] = useState(
-    defaultScheduleDateTimeLocal
+  const [newScheduledFor, setNewScheduledFor] = useState(() =>
+    defaultScheduleDateTimeInTimeZone(initialNowIso, workspace.timezone)
   );
   const [newCaption, setNewCaption] = useState("");
   const [newHashtags, setNewHashtags] = useState("#Shorts, #smallbusiness");
@@ -403,46 +462,68 @@ export function CalendarWorkspace({
   const postsByDay = useMemo(() => {
     const map = new Map<string, CalendarPostItem[]>();
     for (const post of filteredPosts) {
-      const key = dateKeyLocal(new Date(post.scheduledFor));
+      const key = dateKeyInTimeZone(
+        new Date(post.scheduledFor),
+        workspace.timezone
+      );
       const existing = map.get(key) ?? [];
       existing.push(post);
       map.set(key, existing);
     }
     return map;
-  }, [filteredPosts]);
+  }, [filteredPosts, workspace.timezone]);
 
   const calendarDays = useMemo(() => {
     const days: Array<{ date: Date; inCurrentMonth: boolean }> = [];
+    const anchorMonth = anchorDate.getUTCMonth();
+
     if (calendarSpan === "week") {
-      const start = new Date(anchorDate);
-      start.setHours(0, 0, 0, 0);
-      start.setDate(start.getDate() - start.getDay());
+      const start = new Date(
+        Date.UTC(
+          anchorDate.getUTCFullYear(),
+          anchorDate.getUTCMonth(),
+          anchorDate.getUTCDate() - anchorDate.getUTCDay()
+        )
+      );
       for (let i = 0; i < 7; i += 1) {
-        const d = new Date(start);
-        d.setDate(start.getDate() + i);
+        const d = new Date(
+          Date.UTC(
+            start.getUTCFullYear(),
+            start.getUTCMonth(),
+            start.getUTCDate() + i
+          )
+        );
         days.push({
           date: d,
-          inCurrentMonth: d.getMonth() === anchorDate.getMonth(),
+          inCurrentMonth: d.getUTCMonth() === anchorMonth,
         });
       }
       return days;
     }
 
     const firstOfMonth = new Date(
-      anchorDate.getFullYear(),
-      anchorDate.getMonth(),
-      1
+      Date.UTC(anchorDate.getUTCFullYear(), anchorDate.getUTCMonth(), 1)
     );
-    const startOffset = firstOfMonth.getDay();
-    const gridStart = new Date(firstOfMonth);
-    gridStart.setDate(firstOfMonth.getDate() - startOffset);
+    const startOffset = firstOfMonth.getUTCDay();
+    const gridStart = new Date(
+      Date.UTC(
+        firstOfMonth.getUTCFullYear(),
+        firstOfMonth.getUTCMonth(),
+        1 - startOffset
+      )
+    );
 
     for (let i = 0; i < 42; i += 1) {
-      const d = new Date(gridStart);
-      d.setDate(gridStart.getDate() + i);
+      const d = new Date(
+        Date.UTC(
+          gridStart.getUTCFullYear(),
+          gridStart.getUTCMonth(),
+          gridStart.getUTCDate() + i
+        )
+      );
       days.push({
         date: d,
-        inCurrentMonth: d.getMonth() === anchorDate.getMonth(),
+        inCurrentMonth: d.getUTCMonth() === anchorMonth,
       });
     }
     return days;
@@ -450,13 +531,18 @@ export function CalendarWorkspace({
 
   function shiftCalendar(direction: -1 | 1) {
     setAnchorDate((prev) => {
-      const next = new Date(prev);
       if (calendarSpan === "week") {
-        next.setDate(prev.getDate() + direction * 7);
-      } else {
-        next.setMonth(prev.getMonth() + direction);
+        return new Date(
+          Date.UTC(
+            prev.getUTCFullYear(),
+            prev.getUTCMonth(),
+            prev.getUTCDate() + direction * 7
+          )
+        );
       }
-      return next;
+      return new Date(
+        Date.UTC(prev.getUTCFullYear(), prev.getUTCMonth() + direction, 1)
+      );
     });
   }
 
@@ -801,18 +887,18 @@ export function CalendarWorkspace({
       const first = calendarDays[0].date;
       const last = calendarDays[6].date;
       const fmt = new Intl.DateTimeFormat("en-US", {
+        timeZone: "UTC",
         month: "short",
         day: "numeric",
       });
-      return `${fmt.format(first)} – ${fmt.format(last)}, ${last.getFullYear()}`;
+      return `${fmt.format(first)} – ${fmt.format(last)}, ${last.getUTCFullYear()}`;
     }
     return new Intl.DateTimeFormat("en-US", {
+      timeZone: "UTC",
       month: "long",
       year: "numeric",
     }).format(anchorDate);
   }, [anchorDate, calendarSpan, calendarDays]);
-
-  const todayKey = dateKeyLocal(new Date());
 
   return (
     <div className="mx-auto max-w-7xl space-y-6">
@@ -916,7 +1002,7 @@ export function CalendarWorkspace({
               </button>
               <button
                 type="button"
-                onClick={() => setAnchorDate(new Date())}
+                onClick={() => setAnchorDate(parseDateKeyToUtcDate(todayKey))}
                 className="btn-secondary py-1.5 px-2.5 text-xs"
               >
                 Today
@@ -1010,7 +1096,7 @@ export function CalendarWorkspace({
 
           <div className="grid grid-cols-7 divide-x divide-y divide-[var(--border)]">
             {calendarDays.map(({ date, inCurrentMonth }) => {
-              const key = dateKeyLocal(date);
+              const key = dateKeyUtc(date);
               const dayPosts = postsByDay.get(key) ?? [];
               const isToday = key === todayKey;
 
@@ -1033,7 +1119,7 @@ export function CalendarWorkspace({
                             : "text-[var(--ink-muted)]"
                       }`}
                     >
-                      {date.getDate()}
+                      {date.getUTCDate()}
                     </span>
                     {dayPosts.length > 0 && (
                       <span className="font-mono text-[10px] text-[var(--ink-muted)]">

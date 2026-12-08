@@ -236,15 +236,19 @@ test.describe("Full campaign workflow: /campaigns -> /studio -> /calendar -> /ac
     await higgsfieldToggle.click();
     await expect(page.getByText(/aspect ratio: 9:16/i)).toBeVisible();
 
-    // Capture generated brief title so we can locate the exact scheduled post in /calendar & /activity
-    const briefTitle = await page.getByLabel(/^brief title$/i).inputValue();
-    expect(briefTitle.trim().length).toBeGreaterThan(3);
+    // Edit generated brief title inline without clicking "Save edits" — Approve must persist it atomically
+    const titleInput = page.getByLabel(/^brief title$/i);
+    const originalTitle = await titleInput.inputValue();
+    expect(originalTitle.trim().length).toBeGreaterThan(3);
+    const briefTitle = `${originalTitle.trim().slice(0, 60)} — Verified Edit`;
+    await titleInput.fill(briefTitle);
 
-    // Approve brief in HITL review, then schedule
+    // Approve brief in HITL review, verify inline edit survived, then schedule
     await page.getByRole("button", { name: /^approve$/i }).click();
     await expect(
       page.getByRole("button", { name: /^schedule post$/i })
     ).toBeEnabled();
+    await expect(titleInput).toHaveValue(briefTitle);
 
     await page.getByRole("button", { name: /^schedule post$/i }).click();
     await expect(
@@ -350,6 +354,8 @@ test.describe("Full campaign workflow: /campaigns -> /studio -> /calendar -> /ac
     await metricsDialog
       .getByLabel(/^video post$/i)
       .selectOption({ label: `${briefTitle} (YouTube Shorts)` });
+    // Switching to a newly published post with no snapshots must reset prior post's counts
+    await expect(metricsDialog.getByLabel(/^views$/i)).toHaveValue("");
     await metricsDialog.getByLabel(/^views$/i).fill("1200");
     await metricsDialog.getByLabel(/^likes$/i).fill("84");
     await metricsDialog.getByLabel(/^comments$/i).fill("12");

@@ -109,6 +109,7 @@ export interface AiStudioWorkspaceProps {
     campaignId: string;
     clusterHashtags: string[];
   };
+  initialNowIso: string;
 }
 
 interface ApiProblemBody {
@@ -242,11 +243,34 @@ function evaluateClientHashtagGuardrail(
   };
 }
 
-function defaultScheduleDateTimeLocal(): string {
-  const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
-  d.setMinutes(0, 0, 0);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+function defaultScheduleDateTimeInTimeZone(
+  nowIso: string,
+  timezone: string
+): string {
+  const baseMs = Date.parse(nowIso);
+  const target = new Date(
+    (Number.isNaN(baseMs) ? 0 : baseMs) + 24 * 60 * 60 * 1000
+  );
+  const formatInZone = (tz: string) => {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(target);
+    const get = (type: string) =>
+      parts.find((p) => p.type === type)?.value ?? "00";
+    const rawHour = get("hour");
+    const hour = rawHour === "24" ? "00" : rawHour;
+    return `${get("year")}-${get("month")}-${get("day")}T${hour}:00`;
+  };
+  try {
+    return formatInZone(timezone);
+  } catch {
+    return formatInZone("UTC");
+  }
 }
 
 function normalizeServerBrief(raw: Record<string, unknown>): StudioBriefItem {
@@ -270,6 +294,7 @@ export function AiStudioWorkspace({
   initialAiProvider,
   initialAiQuota,
   initialSeed,
+  initialNowIso,
 }: AiStudioWorkspaceProps) {
   const canEdit =
     currentUser.role === "workspace_admin" || currentUser.role === "marketer";
@@ -335,8 +360,8 @@ export function AiStudioWorkspace({
   const [copiedHiggsfield, setCopiedHiggsfield] = useState<boolean>(false);
 
   // Schedule & mutation feedback state
-  const [scheduleDateTime, setScheduleDateTime] = useState<string>(
-    defaultScheduleDateTimeLocal
+  const [scheduleDateTime, setScheduleDateTime] = useState<string>(() =>
+    defaultScheduleDateTimeInTimeZone(initialNowIso, workspace.timezone)
   );
   const [mutating, setMutating] = useState<string | null>(null);
   const [editorError, setEditorError] = useState<string | null>(null);
@@ -438,12 +463,23 @@ export function AiStudioWorkspace({
     }
   }
 
-  async function handleSaveEdits() {
-    if (!canEdit || !selectedBrief) return;
-    setMutating("save");
-    setEditorError(null);
-    setEditorSuccess(null);
-
+  function buildDraftUpdatePayload():
+    | {
+        ok: true;
+        payload: {
+          platform: SmmPlatform;
+          campaignId: string | null;
+          title: string;
+          hook: string;
+          scriptBeats: ScriptBeat[];
+          caption: string;
+          hashtags: string[];
+          cta: string;
+          estimatedDurationSec: number;
+          suggestedPostTime: string;
+        };
+      }
+    | { ok: false; error: string } {
     const sanitizedBeats = draftBeats.filter(
       (b) =>
         b.timeRange.trim() &&
@@ -453,7 +489,82 @@ export function AiStudioWorkspace({
     );
 
     if (sanitizedBeats.length === 0) {
-      setEditorError("Add at least one complete script beat before saving.");
+      return {
+        ok: false,
+        error: "Add at least one complete script beat before saving.",
+      };
+    }
+
+    return {
+      ok: true,
+      payload: {
+        platform: draftPlatform,
+        campaignId: draftCampaignId || null,
+        title: draftTitle.trim(),
+        hook: draftHook.trim(),
+        scriptBeats: sanitizedBeats,
+        caption: draftCaption.trim(),
+        hashtags: parsedDraftHashtags,
+        cta: draftCta.trim(),
+        estimatedDurationSec: Math.min(
+          Math.max(Math.round(draftDuration || 45), 5),
+          180
+        ),
+        suggestedPostTime: draftPostTime.trim(),
+      },
+    };
+  }
+
+  const hasUnsavedEdits = useMemo(() => {
+    if (!selectedBrief) return false;
+    const savedHashtags = parseHashtagInput(
+      selectedBrief.hashtags.map((t) => `#${t.replace(/^#+/, "")}`).join(", ")
+    );
+    if (draftPlatform !== selectedBrief.platform) return true;
+    if ((draftCampaignId || null) !== selectedBrief.campaignId) return true;
+    if (draftTitle.trim() !== selectedBrief.title.trim()) return true;
+    if (draftHook.trim() !== selectedBrief.hook.trim()) return true;
+    if (draftCaption.trim() !== selectedBrief.caption.trim()) return true;
+    if (draftCta.trim() !== selectedBrief.cta.trim()) return true;
+    if (
+      Math.min(Math.max(Math.round(draftDuration || 45), 5), 180) !==
+      selectedBrief.estimatedDurationSec
+    ) {
+      return true;
+    }
+    if (draftPostTime.trim() !== selectedBrief.suggestedPostTime.trim()) {
+      return true;
+    }
+    if (JSON.stringify(parsedDraftHashtags) !== JSON.stringify(savedHashtags)) {
+      return true;
+    }
+    if (JSON.stringify(draftBeats) !== JSON.stringify(selectedBrief.scriptBeats)) {
+      return true;
+    }
+    return false;
+  }, [
+    selectedBrief,
+    draftPlatform,
+    draftCampaignId,
+    draftTitle,
+    draftHook,
+    draftCaption,
+    draftCta,
+    draftDuration,
+    draftPostTime,
+    parsedDraftHashtags,
+    draftBeats,
+  ]);
+
+  async function handleSaveEdits() {
+    if (!canEdit || !selectedBrief) return;
+    setMutating("save");
+    setEditorError(null);
+    setEditorSuccess(null);
+
+    const draftResult = buildDraftUpdatePayload();
+    if (!draftResult.ok) {
+      setEditorError(draftResult.error);
       setMutating(null);
       return;
     }
@@ -464,21 +575,7 @@ export function AiStudioWorkspace({
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            platform: draftPlatform,
-            campaignId: draftCampaignId || null,
-            title: draftTitle.trim(),
-            hook: draftHook.trim(),
-            scriptBeats: sanitizedBeats,
-            caption: draftCaption.trim(),
-            hashtags: parsedDraftHashtags,
-            cta: draftCta.trim(),
-            estimatedDurationSec: Math.min(
-              Math.max(Math.round(draftDuration || 45), 5),
-              180
-            ),
-            suggestedPostTime: draftPostTime.trim(),
-          }),
+          body: JSON.stringify(draftResult.payload),
         }
       );
 
@@ -512,13 +609,27 @@ export function AiStudioWorkspace({
     setEditorError(null);
     setEditorSuccess(null);
 
+    let requestBody: Record<string, unknown> = { action };
+    if (action === "approve") {
+      const draftResult = buildDraftUpdatePayload();
+      if (!draftResult.ok) {
+        setEditorError(draftResult.error);
+        setMutating(null);
+        return;
+      }
+      requestBody = {
+        action: "approve",
+        ...draftResult.payload,
+      };
+    }
+
     try {
       const response = await fetch(
         `/api/v1/recommendations/${selectedBrief.id}`,
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action }),
+          body: JSON.stringify(requestBody),
         }
       );
 
@@ -566,6 +677,43 @@ export function AiStudioWorkspace({
       : parsedScheduleDate.toISOString();
 
     try {
+      // Persist any unsaved editor changes before scheduling so edits are never silently discarded.
+      if (hasUnsavedEdits) {
+        const draftResult = buildDraftUpdatePayload();
+        if (!draftResult.ok) {
+          setEditorError(draftResult.error);
+          return;
+        }
+
+        const patchRes = await fetch(
+          `/api/v1/recommendations/${selectedBrief.id}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(draftResult.payload),
+          }
+        );
+
+        const patchBody = (await patchRes.json().catch(() => null)) as
+          | ({ recommendation?: Record<string, unknown> } & ApiProblemBody)
+          | null;
+
+        if (!patchRes.ok || !patchBody?.recommendation) {
+          setEditorError(
+            readProblemMessage(
+              patchBody,
+              "Unable to save brief edits before scheduling."
+            )
+          );
+          return;
+        }
+
+        const savedBrief = normalizeServerBrief(patchBody.recommendation);
+        setBriefs((prev) =>
+          prev.map((item) => (item.id === savedBrief.id ? savedBrief : item))
+        );
+      }
+
       const response = await fetch(
         `/api/v1/recommendations/${selectedBrief.id}/schedule`,
         {

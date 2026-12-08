@@ -475,22 +475,25 @@ export function ActivityWorkspace({
     }
   }
 
-  function openLogMetrics(preselectedPostId?: string) {
-    const targetId = preselectedPostId || posts[0]?.id || "";
-    const targetPost = posts.find((p) => p.id === targetId);
-    setMetricsPostId(targetId);
-    setViewsInput(String(targetPost?.latestSnapshot?.views ?? 0));
-    setLikesInput(String(targetPost?.latestSnapshot?.likes ?? 0));
-    setCommentsInput(String(targetPost?.latestSnapshot?.comments ?? 0));
-    setSharesInput(String(targetPost?.latestSnapshot?.shares ?? 0));
-    setSavesInput(String(targetPost?.latestSnapshot?.saves ?? 0));
+  function populateMetricsFormForPost(postId: string) {
+    const targetPost = posts.find((p) => p.id === postId);
+    const snap = targetPost?.latestSnapshot ?? null;
+    setMetricsPostId(postId);
+    setViewsInput(snap ? String(snap.views) : "");
+    setLikesInput(snap ? String(snap.likes) : "");
+    setCommentsInput(snap ? String(snap.comments) : "");
+    setSharesInput(snap ? String(snap.shares) : "");
+    setSavesInput(snap ? String(snap.saves) : "");
     setWatchSecInput(
-      targetPost?.latestSnapshot?.avgWatchSec != null
-        ? String(targetPost.latestSnapshot.avgWatchSec)
-        : ""
+      snap?.avgWatchSec != null ? String(snap.avgWatchSec) : ""
     );
     setNotesInput("");
     setMetricsError(null);
+  }
+
+  function openLogMetrics(preselectedPostId?: string) {
+    const targetId = preselectedPostId || posts[0]?.id || "";
+    populateMetricsFormForPost(targetId);
     setMetricsOpen(true);
   }
 
@@ -1448,7 +1451,7 @@ export function ActivityWorkspace({
                     id="metrics-post-select"
                     required
                     value={metricsPostId}
-                    onChange={(e) => setMetricsPostId(e.target.value)}
+                    onChange={(e) => populateMetricsFormForPost(e.target.value)}
                     className="input-field mt-1.5"
                   >
                     {posts.map((post) => (

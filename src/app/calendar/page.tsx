@@ -38,6 +38,10 @@ function normalizePlatform(value: string): SmmPlatform {
     : "youtube_shorts";
 }
 
+function getCurrentNowIso(): string {
+  return new Date().toISOString();
+}
+
 export default async function CalendarPage({
   searchParams,
 }: CalendarPageProps) {
@@ -171,6 +175,7 @@ export default async function CalendarPage({
       }}
       initialCampaignId={initialCampaignId}
       initialPostId={initialPostId}
+      initialNowIso={getCurrentNowIso()}
     />
   );
 }

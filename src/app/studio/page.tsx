@@ -31,6 +31,10 @@ interface StudioPageProps {
   }>;
 }
 
+function getCurrentNowIso(): string {
+  return new Date().toISOString();
+}
+
 export default async function StudioPage({ searchParams }: StudioPageProps) {
   const [context, params] = await Promise.all([
     getWorkspaceContext(),
@@ -183,6 +187,7 @@ export default async function StudioPage({ searchParams }: StudioPageProps) {
           : "",
         clusterHashtags,
       }}
+      initialNowIso={getCurrentNowIso()}
     />
   );
 }
