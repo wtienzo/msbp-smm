@@ -4,10 +4,11 @@ import { safeJsonParse } from "./api-helpers";
 import { publishSmmEvent } from "./event-bus";
 import {
   calculateVelocityScore,
+  ensureTrackedHashtagInTx,
   extractHashtagsFromText,
   normalizeHashtag,
   recordHashtagSnapshotInTx,
-  upsertHashtagCoOccurrencesInTx,
+  upsertHashtagCoOccurrenceDeltasInTx,
 } from "./hashtag-graph";
 
 const FETCH_TIMEOUT_MS = 8_000;
@@ -72,7 +73,7 @@ export interface ParsedTrendItem {
   relevanceScore: number;
   tags: string[];
   rawMetadata: Record<string, unknown>;
-  observedAt: Date;
+  publishedAt: Date;
 }
 
 export interface TrendRefreshSummary {
@@ -108,27 +109,41 @@ function hashExternalKey(prefix: string, seed: string): string {
   return `${prefix}-${digest}`;
 }
 
-function decodeXmlEntities(input: string): string {
+function safeCodePoint(code: number): string {
+  if (
+    !Number.isInteger(code) ||
+    code < 0 ||
+    code > 0x10ffff ||
+    (code >= 0xd800 && code <= 0xdfff)
+  ) {
+    return "";
+  }
+  return String.fromCodePoint(code);
+}
+
+/**
+ * Unwraps CDATA and performs single-pass XML entity decoding with bounded Unicode
+ * code point validation and `&amp;` decoded last to prevent double-unescaping.
+ */
+export function decodeXmlEntities(input: string): string {
   return input
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
-    })
-    .replace(/&#(\d+);/g, (_, dec: string) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
-    })
-    .replace(/&amp;/g, "&")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) =>
+      safeCodePoint(Number.parseInt(hex, 16))
+    )
+    .replace(/&#(\d+);/g, (_, dec: string) =>
+      safeCodePoint(Number.parseInt(dec, 10))
+    )
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#39;/g, "'");
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
 }
 
-function stripHtml(input: string): string {
-  return decodeXmlEntities(input)
+function stripHtmlTags(input: string): string {
+  return input
     .replace(/<[^>]*>/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -189,7 +204,7 @@ function deriveCandidateTags(
 
   // If few explicit hashtags were present, add normalized multi-word phrase or salient words
   if (tags.size < 3 && textSources[0]) {
-    const cleanedTitle = stripHtml(textSources[0]).replace(/\s+-\s+[^-]+$/, "");
+    const cleanedTitle = stripHtmlTags(textSources[0]).replace(/\s+-\s+[^-]+$/, "");
     const phraseTag = normalizeHashtag(cleanedTitle);
     if (phraseTag && phraseTag.length <= 28) {
       tags.add(phraseTag);
@@ -224,15 +239,15 @@ export function parseGoogleTrendsRss(
 
   for (const match of itemMatches) {
     const block = match[1];
-    const title = stripHtml(extractXmlTag(block, "title"));
+    const title = stripHtmlTags(extractXmlTag(block, "title"));
     if (!title) continue;
 
     const itemLink = sanitizeHttpUrl(extractXmlTag(block, "link"));
     const newsUrl = sanitizeHttpUrl(extractXmlTag(block, "ht:news_item_url"));
     const sourceUrl = newsUrl || itemLink;
-    const description = stripHtml(extractXmlTag(block, "description"));
-    const newsTitle = stripHtml(extractXmlTag(block, "ht:news_item_title"));
-    const newsSnippet = stripHtml(extractXmlTag(block, "ht:news_item_snippet"));
+    const description = stripHtmlTags(extractXmlTag(block, "description"));
+    const newsTitle = stripHtmlTags(extractXmlTag(block, "ht:news_item_title"));
+    const newsSnippet = stripHtmlTags(extractXmlTag(block, "ht:news_item_snippet"));
     const approxTrafficRaw = extractXmlTag(block, "ht:approx_traffic");
     const pubDate = parseDateSafe(extractXmlTag(block, "pubDate"));
 
@@ -268,8 +283,9 @@ export function parseGoogleTrendsRss(
       rawMetadata: {
         approxTraffic: approxTrafficRaw || null,
         rssLink: itemLink || null,
+        publishedAt: pubDate.toISOString(),
       },
-      observedAt: pubDate,
+      publishedAt: pubDate,
     });
   }
 
@@ -291,14 +307,14 @@ export function parseGoogleNewsRss(
 
   for (const match of itemMatches) {
     const block = match[1];
-    const rawTitle = stripHtml(extractXmlTag(block, "title"));
+    const rawTitle = stripHtmlTags(extractXmlTag(block, "title"));
     if (!rawTitle) continue;
 
-    const publisher = stripHtml(extractXmlTag(block, "source"));
+    const publisher = stripHtmlTags(extractXmlTag(block, "source"));
     const title = rawTitle.slice(0, 240);
     const sourceUrl = sanitizeHttpUrl(extractXmlTag(block, "link"));
     const guid = extractXmlTag(block, "guid");
-    const description = stripHtml(extractXmlTag(block, "description")).slice(0, 600);
+    const description = stripHtmlTags(extractXmlTag(block, "description")).slice(0, 600);
     const pubDate = parseDateSafe(extractXmlTag(block, "pubDate"));
 
     const recencyHours = Math.max(
@@ -339,8 +355,9 @@ export function parseGoogleNewsRss(
       rawMetadata: {
         publisher: publisher || null,
         matchedKeywords,
+        publishedAt: pubDate.toISOString(),
       },
-      observedAt: pubDate,
+      publishedAt: pubDate,
     });
   }
 
@@ -492,8 +509,9 @@ function mapYouTubeVideoToTrend(
     rawMetadata: {
       channelTitle: video.snippet?.channelTitle ?? null,
       viewCount,
+      publishedAt: publishedAt.toISOString(),
     },
-    observedAt: publishedAt,
+    publishedAt,
   };
 }
 
@@ -774,8 +792,9 @@ async function fetchRedditOAuthFeeds(options: {
             subreddit: target.subreddit,
             ups: post.ups ?? 0,
             numComments: post.num_comments ?? 0,
+            publishedAt: createdAt.toISOString(),
           },
-          observedAt: createdAt,
+          publishedAt: createdAt,
         });
       }
     } catch {
@@ -855,6 +874,22 @@ export async function refreshWorkspaceTrends(
     for (const row of recentBySource) {
       if (row._max.observedAt) {
         lastObservedBySource.set(row.source, row._max.observedAt);
+      }
+    }
+
+    if (options?.categoryId) {
+      const catNews = await tx.trendSignal.aggregate({
+        where: {
+          tenantId,
+          source: "google_news",
+          categoryId: options.categoryId,
+        },
+        _max: { observedAt: true },
+      });
+      if (catNews._max.observedAt) {
+        lastObservedBySource.set("google_news", catNews._max.observedAt);
+      } else {
+        lastObservedBySource.delete("google_news");
       }
     }
 
@@ -1007,6 +1042,71 @@ export async function refreshWorkspaceTrends(
   }> = [];
 
   if (dedupedItems.length > 0) {
+    // Aggregate unique tags and co-occurrence pair increments in memory before opening
+    // the RLS write transaction so each unique tag and edge is upserted once per refresh.
+    const tagStats = new Map<
+      string,
+      {
+        count: number;
+        maxVelocity: number;
+        source: string;
+        categoryId: string | null;
+      }
+    >();
+    const pairDeltas = new Map<
+      string,
+      { tagA: string; tagB: string; delta: number }
+    >();
+
+    for (const item of dedupedItems) {
+      const itemTagsSet = new Set<string>();
+      for (const rawTag of item.tags) {
+        const normalized = normalizeHashtag(rawTag);
+        if (!normalized) continue;
+        itemTagsSet.add(normalized);
+        if (itemTagsSet.size >= 12) break;
+      }
+
+      const itemTags = Array.from(itemTagsSet);
+      for (const normalized of itemTags) {
+        const prev = tagStats.get(normalized);
+        if (prev) {
+          prev.count += 1;
+          prev.maxVelocity = Math.max(prev.maxVelocity, item.velocityScore);
+          if (!prev.categoryId && item.categoryId) {
+            prev.categoryId = item.categoryId;
+          }
+        } else {
+          tagStats.set(normalized, {
+            count: 1,
+            maxVelocity: item.velocityScore,
+            source:
+              item.source === "youtube" ? "youtube_shorts" : item.source,
+            categoryId: item.categoryId ?? null,
+          });
+        }
+      }
+
+      for (let i = 0; i < itemTags.length; i += 1) {
+        for (let j = i + 1; j < itemTags.length; j += 1) {
+          const [tagA, tagB] =
+            itemTags[i] < itemTags[j]
+              ? [itemTags[i], itemTags[j]]
+              : [itemTags[j], itemTags[i]];
+          const pairKey = `${tagA}::${tagB}`;
+          const prevPair = pairDeltas.get(pairKey);
+          if (prevPair) {
+            prevPair.delta += 1;
+          } else {
+            pairDeltas.set(pairKey, { tagA, tagB, delta: 1 });
+          }
+        }
+      }
+    }
+
+    const ingestionTime = new Date();
+    const expiresAt = new Date(ingestionTime.getTime() + 7 * 24 * 60 * 60 * 1000);
+
     await withTenantRls(tenantId, async (tx) => {
       const existingSignals = await tx.trendSignal.findMany({
         where: {
@@ -1022,21 +1122,13 @@ export async function refreshWorkspaceTrends(
         existingSignals.map((s) => `${s.source}::${s.externalId}`)
       );
 
-      const tagStats = new Map<
-        string,
-        {
-          count: number;
-          maxVelocity: number;
-          source: string;
-          categoryId: string | null;
-        }
-      >();
-
-      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-
       for (const item of dedupedItems) {
         const key = `${item.source}::${item.externalId}`;
         const existed = existingKeys.has(key);
+        const metadataPayload = {
+          ...item.rawMetadata,
+          publishedAt: item.publishedAt.toISOString(),
+        };
 
         const saved = await tx.trendSignal.upsert({
           where: {
@@ -1053,8 +1145,8 @@ export async function refreshWorkspaceTrends(
             velocityScore: item.velocityScore,
             relevanceScore: item.relevanceScore,
             tagsJson: JSON.stringify(item.tags),
-            rawMetadataJson: JSON.stringify(item.rawMetadata),
-            observedAt: item.observedAt,
+            rawMetadataJson: JSON.stringify(metadataPayload),
+            observedAt: ingestionTime,
             expiresAt,
           },
           create: {
@@ -1070,9 +1162,9 @@ export async function refreshWorkspaceTrends(
             velocityScore: item.velocityScore,
             relevanceScore: item.relevanceScore,
             tagsJson: JSON.stringify(item.tags),
-            rawMetadataJson: JSON.stringify(item.rawMetadata),
+            rawMetadataJson: JSON.stringify(metadataPayload),
             status: "active",
-            observedAt: item.observedAt,
+            observedAt: ingestionTime,
             expiresAt,
           },
           select: {
@@ -1092,52 +1184,21 @@ export async function refreshWorkspaceTrends(
             newTrendEvents.push(saved);
           }
         }
-
-        if (item.tags.length >= 2) {
-          coOccurrencesUpdated += await upsertHashtagCoOccurrencesInTx(
-            tx,
-            tenantId,
-            item.tags,
-            item.categoryId ?? null
-          );
-        }
-
-        for (const tag of item.tags) {
-          const normalized = normalizeHashtag(tag);
-          if (!normalized) continue;
-          const prev = tagStats.get(normalized);
-          if (prev) {
-            prev.count += 1;
-            prev.maxVelocity = Math.max(prev.maxVelocity, item.velocityScore);
-          } else {
-            tagStats.set(normalized, {
-              count: 1,
-              maxVelocity: item.velocityScore,
-              source:
-                item.source === "youtube" ? "youtube_shorts" : item.source,
-              categoryId: item.categoryId ?? null,
-            });
-          }
-        }
       }
 
-      for (const [tag, stat] of tagStats.entries()) {
-        const tracked = await tx.trackedHashtag.upsert({
-          where: { tenantId_tag: { tenantId, tag } },
-          update: {
-            lastCheckedAt: new Date(),
-          },
-          create: {
-            tenantId,
-            tag,
-            categoryId: stat.categoryId,
-            origin: "auto_discovered",
-            status: "active",
-            velocityScore: stat.maxVelocity,
-            lastCheckedAt: new Date(),
-          },
-          select: { id: true },
-        });
+      const tagIdMap = new Map<string, string>();
+      const sortedTagEntries = Array.from(tagStats.entries()).sort(([a], [b]) =>
+        a < b ? -1 : a > b ? 1 : 0
+      );
+      for (const [tag, stat] of sortedTagEntries) {
+        const tracked = await ensureTrackedHashtagInTx(
+          tx,
+          tenantId,
+          tag,
+          stat.categoryId,
+          stat.maxVelocity
+        );
+        tagIdMap.set(tag, tracked.id);
 
         const snap = await recordHashtagSnapshotInTx(tx, {
           tenantId,
@@ -1145,6 +1206,7 @@ export async function refreshWorkspaceTrends(
           source: stat.source,
           mentionCount: stat.count * 10,
           velocityScore: stat.maxVelocity,
+          capturedAt: ingestionTime,
         });
         hashtagsUpdated += 1;
 
@@ -1160,6 +1222,15 @@ export async function refreshWorkspaceTrends(
             mentionCount7d: snap.mentionCount7d,
           });
         }
+      }
+
+      if (pairDeltas.size > 0) {
+        coOccurrencesUpdated = await upsertHashtagCoOccurrenceDeltasInTx(
+          tx,
+          tenantId,
+          tagIdMap,
+          pairDeltas.values()
+        );
       }
     });
   }

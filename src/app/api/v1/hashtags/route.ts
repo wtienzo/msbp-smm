@@ -3,7 +3,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { withTenantRls } from "@/lib/prisma";
 import {
-  encodeCursor,
   isPrismaUniqueConstraintError,
   parsePaginationParams,
   problemJson,
@@ -82,19 +81,87 @@ function serializeHashtag(h: {
   };
 }
 
+const HASHTAG_SORT_MODES = [
+  "velocity",
+  "momentum",
+  "mentions",
+  "recent",
+] as const;
+type HashtagSortMode = (typeof HASHTAG_SORT_MODES)[number];
+
+interface HashtagKeysetCursor {
+  id: string;
+  ts: number;
+  sort: HashtagSortMode;
+  val?: number;
+  val2?: number;
+}
+
+function encodeHashtagCursor(payload: HashtagKeysetCursor): string {
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+}
+
+function decodeHashtagCursor(raw: string | null): HashtagKeysetCursor | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(raw, "base64url").toString("utf8")
+    ) as Partial<HashtagKeysetCursor>;
+    if (
+      typeof parsed.id !== "string" ||
+      typeof parsed.ts !== "number" ||
+      !Number.isFinite(parsed.ts)
+    ) {
+      return null;
+    }
+    const sort: HashtagSortMode =
+      typeof parsed.sort === "string" &&
+      (HASHTAG_SORT_MODES as readonly string[]).includes(parsed.sort)
+        ? (parsed.sort as HashtagSortMode)
+        : "recent";
+    if (
+      sort !== "recent" &&
+      (typeof parsed.val !== "number" ||
+        !Number.isFinite(parsed.val) ||
+        typeof parsed.val2 !== "number" ||
+        !Number.isFinite(parsed.val2))
+    ) {
+      return null;
+    }
+    return {
+      id: parsed.id,
+      ts: parsed.ts,
+      sort,
+      ...(typeof parsed.val === "number" ? { val: parsed.val } : {}),
+      ...(typeof parsed.val2 === "number" ? { val2: parsed.val2 } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function GET(request: NextRequest) {
   const auth = await requireWorkspaceAuth(request, {
     instance: "/api/v1/hashtags",
   });
   if (!auth.ok) return auth.response;
 
-  const { limit, cursor } = parsePaginationParams(request);
+  const { limit } = parsePaginationParams(request);
   const { searchParams } = new URL(request.url);
   const categoryIdParam = searchParams.get("categoryId")?.trim();
   const originParam = searchParams.get("origin")?.trim();
   const statusParam = searchParams.get("status")?.trim();
   const qParam = searchParams.get("q")?.trim();
-  const sortParam = searchParams.get("sort")?.trim() ?? "velocity";
+  const rawSortParam = searchParams.get("sort")?.trim() || null;
+  const keysetCursor = decodeHashtagCursor(searchParams.get("cursor"));
+
+  const effectiveSort: HashtagSortMode =
+    rawSortParam &&
+    (HASHTAG_SORT_MODES as readonly string[]).includes(rawSortParam)
+      ? (rawSortParam as HashtagSortMode)
+      : keysetCursor && keysetCursor.sort === "recent"
+        ? "recent"
+        : "velocity";
 
   const where: Prisma.TrackedHashtagWhereInput = {
     tenantId: auth.tenantId,
@@ -118,22 +185,77 @@ export async function GET(request: NextRequest) {
     const normalizedQ = normalizeHashtag(qParam);
     andClauses.push({
       OR: [
-        { tag: { contains: normalizedQ ?? qParam.toLowerCase(), mode: "insensitive" } },
+        {
+          tag: {
+            contains: normalizedQ ?? qParam.toLowerCase(),
+            mode: "insensitive",
+          },
+        },
         { notes: { contains: qParam, mode: "insensitive" } },
       ],
     });
   }
 
-  const useRecentOrder = sortParam === "recent" || cursor !== null;
-
-  if (cursor) {
-    const cursorDate = new Date(cursor.ts);
-    andClauses.push({
-      OR: [
-        { createdAt: { lt: cursorDate } },
-        { createdAt: cursorDate, id: { lt: cursor.id } },
-      ],
-    });
+  if (keysetCursor && keysetCursor.sort === effectiveSort) {
+    if (effectiveSort === "recent") {
+      const cursorDate = new Date(keysetCursor.ts);
+      andClauses.push({
+        OR: [
+          { createdAt: { lt: cursorDate } },
+          { createdAt: cursorDate, id: { lt: keysetCursor.id } },
+        ],
+      });
+    } else if (
+      typeof keysetCursor.val === "number" &&
+      typeof keysetCursor.val2 === "number"
+    ) {
+      if (effectiveSort === "velocity") {
+        andClauses.push({
+          OR: [
+            { velocityScore: { lt: keysetCursor.val } },
+            {
+              velocityScore: keysetCursor.val,
+              momentumDeltaPct: { lt: keysetCursor.val2 },
+            },
+            {
+              velocityScore: keysetCursor.val,
+              momentumDeltaPct: keysetCursor.val2,
+              id: { lt: keysetCursor.id },
+            },
+          ],
+        });
+      } else if (effectiveSort === "momentum") {
+        andClauses.push({
+          OR: [
+            { momentumDeltaPct: { lt: keysetCursor.val } },
+            {
+              momentumDeltaPct: keysetCursor.val,
+              velocityScore: { lt: keysetCursor.val2 },
+            },
+            {
+              momentumDeltaPct: keysetCursor.val,
+              velocityScore: keysetCursor.val2,
+              id: { lt: keysetCursor.id },
+            },
+          ],
+        });
+      } else if (effectiveSort === "mentions") {
+        andClauses.push({
+          OR: [
+            { mentionCount7d: { lt: keysetCursor.val } },
+            {
+              mentionCount7d: keysetCursor.val,
+              velocityScore: { lt: keysetCursor.val2 },
+            },
+            {
+              mentionCount7d: keysetCursor.val,
+              velocityScore: keysetCursor.val2,
+              id: { lt: keysetCursor.id },
+            },
+          ],
+        });
+      }
+    }
   }
 
   if (andClauses.length > 0) {
@@ -141,14 +263,26 @@ export async function GET(request: NextRequest) {
   }
 
   let orderBy: Prisma.TrackedHashtagOrderByWithRelationInput[];
-  if (useRecentOrder) {
+  if (effectiveSort === "recent") {
     orderBy = [{ createdAt: "desc" }, { id: "desc" }];
-  } else if (sortParam === "momentum") {
-    orderBy = [{ momentumDeltaPct: "desc" }, { velocityScore: "desc" }, { id: "desc" }];
-  } else if (sortParam === "mentions") {
-    orderBy = [{ mentionCount7d: "desc" }, { velocityScore: "desc" }, { id: "desc" }];
+  } else if (effectiveSort === "momentum") {
+    orderBy = [
+      { momentumDeltaPct: "desc" },
+      { velocityScore: "desc" },
+      { id: "desc" },
+    ];
+  } else if (effectiveSort === "mentions") {
+    orderBy = [
+      { mentionCount7d: "desc" },
+      { velocityScore: "desc" },
+      { id: "desc" },
+    ];
   } else {
-    orderBy = [{ velocityScore: "desc" }, { momentumDeltaPct: "desc" }, { id: "desc" }];
+    orderBy = [
+      { velocityScore: "desc" },
+      { momentumDeltaPct: "desc" },
+      { id: "desc" },
+    ];
   }
 
   const baseWhere: Prisma.TrackedHashtagWhereInput = { ...where };
@@ -198,10 +332,40 @@ export async function GET(request: NextRequest) {
   const hasMore = items.length > limit;
   const pageItems = hasMore ? items.slice(0, limit) : items;
   const lastItem = pageItems[pageItems.length - 1];
-  const nextCursor =
-    hasMore && lastItem
-      ? encodeCursor({ id: lastItem.id, ts: lastItem.createdAt.getTime() })
-      : null;
+  let nextCursor: string | null = null;
+  if (hasMore && lastItem) {
+    if (effectiveSort === "recent") {
+      nextCursor = encodeHashtagCursor({
+        sort: "recent",
+        ts: lastItem.createdAt.getTime(),
+        id: lastItem.id,
+      });
+    } else if (effectiveSort === "momentum") {
+      nextCursor = encodeHashtagCursor({
+        sort: "momentum",
+        val: lastItem.momentumDeltaPct,
+        val2: lastItem.velocityScore,
+        ts: lastItem.createdAt.getTime(),
+        id: lastItem.id,
+      });
+    } else if (effectiveSort === "mentions") {
+      nextCursor = encodeHashtagCursor({
+        sort: "mentions",
+        val: lastItem.mentionCount7d,
+        val2: lastItem.velocityScore,
+        ts: lastItem.createdAt.getTime(),
+        id: lastItem.id,
+      });
+    } else {
+      nextCursor = encodeHashtagCursor({
+        sort: "velocity",
+        val: lastItem.velocityScore,
+        val2: lastItem.momentumDeltaPct,
+        ts: lastItem.createdAt.getTime(),
+        id: lastItem.id,
+      });
+    }
+  }
 
   return NextResponse.json(
     {

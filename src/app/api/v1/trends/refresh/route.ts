@@ -72,16 +72,26 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  const summary = await refreshWorkspaceTrends(auth.tenantId, {
-    force: parsed.data?.force ?? false,
-    categoryId: parsed.data?.categoryId,
-  });
+  try {
+    const summary = await refreshWorkspaceTrends(auth.tenantId, {
+      force: parsed.data?.force ?? false,
+      categoryId: parsed.data?.categoryId,
+    });
 
-  return NextResponse.json(
-    { summary },
-    {
-      status: 200,
-      headers: { "X-Tenant-ID": auth.tenantId },
-    }
-  );
+    return NextResponse.json(
+      { summary },
+      {
+        status: 200,
+        headers: { "X-Tenant-ID": auth.tenantId },
+      }
+    );
+  } catch {
+    return problemJson({
+      status: 500,
+      code: "ERR-5000",
+      title: "Trend Refresh Failed",
+      detail: "Unable to refresh workspace trend feeds right now.",
+      instance,
+    });
+  }
 }

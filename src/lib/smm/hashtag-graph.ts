@@ -1,6 +1,5 @@
 import { Prisma } from "@prisma/client";
 import { withTenantRls } from "@/lib/prisma";
-import { isPrismaUniqueConstraintError } from "./api-helpers";
 import { publishSmmEvent } from "./event-bus";
 
 const HASHTAG_EXTRACT_REGEX = /#([a-zA-Z0-9_]{2,40})/g;
@@ -291,51 +290,105 @@ export async function recordHashtagSnapshot(params: {
   return result;
 }
 
-async function ensureTrackedHashtagInTx(
+export async function ensureTrackedHashtagInTx(
   tx: Prisma.TransactionClient,
   tenantId: string,
   tag: string,
-  categoryId?: string | null
+  categoryId?: string | null,
+  initialVelocityScore = 50
 ): Promise<{ id: string; tag: string }> {
-  const existing = await tx.trackedHashtag.findUnique({
+  const now = new Date();
+  const record = await tx.trackedHashtag.upsert({
     where: { tenantId_tag: { tenantId, tag } },
+    update: { lastCheckedAt: now },
+    create: {
+      tenantId,
+      tag,
+      categoryId: categoryId ?? null,
+      origin: "auto_discovered",
+      status: "active",
+      velocityScore: initialVelocityScore,
+      lastCheckedAt: now,
+    },
     select: { id: true, tag: true, categoryId: true },
   });
 
-  if (existing) {
-    if (!existing.categoryId && categoryId) {
-      await tx.trackedHashtag.update({
-        where: { id: existing.id },
-        data: { categoryId, lastCheckedAt: new Date() },
-      });
-    }
-    return { id: existing.id, tag: existing.tag };
+  if (!record.categoryId && categoryId) {
+    await tx.trackedHashtag.updateMany({
+      where: { id: record.id, tenantId, categoryId: null },
+      data: { categoryId, lastCheckedAt: now },
+    });
   }
 
-  try {
-    const created = await tx.trackedHashtag.create({
-      data: {
-        tenantId,
-        tag,
-        categoryId: categoryId ?? null,
-        origin: "auto_discovered",
-        status: "active",
-        velocityScore: 50,
-        lastCheckedAt: new Date(),
-      },
-      select: { id: true, tag: true },
-    });
-    return created;
-  } catch (error) {
-    if (isPrismaUniqueConstraintError(error)) {
-      const raced = await tx.trackedHashtag.findUnique({
-        where: { tenantId_tag: { tenantId, tag } },
-        select: { id: true, tag: true },
-      });
-      if (raced) return raced;
-    }
-    throw error;
+  return { id: record.id, tag: record.tag };
+}
+
+/**
+ * Upserts pre-aggregated canonical co-occurrence deltas `(tagA, tagB) -> delta`
+ * using an already-resolved `tag -> trackedHashtagId` map inside an active RLS tx.
+ */
+export async function upsertHashtagCoOccurrenceDeltasInTx(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  tagIdMap: Map<string, string>,
+  pairDeltas: Iterable<{ tagA: string; tagB: string; delta: number }>
+): Promise<number> {
+  const now = new Date();
+  const canonicalEdges: Array<{
+    hashtagAId: string;
+    hashtagBId: string;
+    delta: number;
+  }> = [];
+
+  for (const pair of pairDeltas) {
+    if (pair.delta <= 0) continue;
+    const id1 = tagIdMap.get(pair.tagA);
+    const id2 = tagIdMap.get(pair.tagB);
+    if (!id1 || !id2 || id1 === id2) continue;
+    const [hashtagAId, hashtagBId] = id1 < id2 ? [id1, id2] : [id2, id1];
+    canonicalEdges.push({ hashtagAId, hashtagBId, delta: pair.delta });
   }
+
+  // Deterministic lock acquisition order prevents PostgreSQL AB/BA deadlocks
+  canonicalEdges.sort((a, b) =>
+    a.hashtagAId < b.hashtagAId
+      ? -1
+      : a.hashtagAId > b.hashtagAId
+        ? 1
+        : a.hashtagBId < b.hashtagBId
+          ? -1
+          : a.hashtagBId > b.hashtagBId
+            ? 1
+            : 0
+  );
+
+  let edgesUpdated = 0;
+  for (const edge of canonicalEdges) {
+    await tx.hashtagCoOccurrence.upsert({
+      where: {
+        tenantId_hashtagAId_hashtagBId: {
+          tenantId,
+          hashtagAId: edge.hashtagAId,
+          hashtagBId: edge.hashtagBId,
+        },
+      },
+      update: {
+        coOccurrenceCount: { increment: edge.delta },
+        lastObservedAt: now,
+      },
+      create: {
+        tenantId,
+        hashtagAId: edge.hashtagAId,
+        hashtagBId: edge.hashtagBId,
+        coOccurrenceCount: edge.delta,
+        avgEngagementRate: null,
+        lastObservedAt: now,
+      },
+    });
+    edgesUpdated += 1;
+  }
+
+  return edgesUpdated;
 }
 
 /**
@@ -358,7 +411,8 @@ export async function upsertHashtagCoOccurrencesInTx(
     }
   }
 
-  const uniqueTags = Array.from(normalizedSet);
+  // Sort tags lexicographically so concurrent transactions lock TrackedHashtag rows in identical order
+  const uniqueTags = Array.from(normalizedSet).sort();
   if (uniqueTags.length < 2) {
     return 0;
   }
@@ -369,16 +423,17 @@ export async function upsertHashtagCoOccurrencesInTx(
     resolved.push(record);
   }
 
+  // Sort resolved IDs ascending so all generated (hashtagAId, hashtagBId) pairs lock in deterministic order
+  resolved.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
   let edgesUpdated = 0;
   const now = new Date();
 
   for (let i = 0; i < resolved.length; i += 1) {
     for (let j = i + 1; j < resolved.length; j += 1) {
-      const id1 = resolved[i].id;
-      const id2 = resolved[j].id;
-      if (id1 === id2) continue;
-
-      const [hashtagAId, hashtagBId] = id1 < id2 ? [id1, id2] : [id2, id1];
+      const hashtagAId = resolved[i].id;
+      const hashtagBId = resolved[j].id;
+      if (hashtagAId === hashtagBId) continue;
 
       await tx.hashtagCoOccurrence.upsert({
         where: {

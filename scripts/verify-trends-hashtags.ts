@@ -9,6 +9,7 @@ import {
   upsertHashtagCoOccurrences,
 } from "@/lib/smm/hashtag-graph";
 import {
+  decodeXmlEntities,
   parseGoogleNewsRss,
   parseGoogleTrendsRss,
   refreshWorkspaceTrends,
@@ -26,7 +27,10 @@ import {
   PATCH as patchTrend,
   DELETE as deleteTrend,
 } from "@/app/api/v1/trends/[id]/route";
-import { POST as createHashtag } from "@/app/api/v1/hashtags/route";
+import {
+  GET as getHashtags,
+  POST as createHashtag,
+} from "@/app/api/v1/hashtags/route";
 import { DELETE as deleteHashtag } from "@/app/api/v1/hashtags/[id]/route";
 import { GET as getHashtagGraphRoute } from "@/app/api/v1/hashtags/graph/route";
 import { GET as dailyRefreshCron } from "@/app/api/v1/cron/daily-refresh/route";
@@ -72,6 +76,8 @@ async function main() {
   let createdTrendId: string | null = null;
   let createdHashtagId: string | null = null;
   let tempViewerId: string | null = null;
+  const ephemeralTagNames: string[] = [];
+  const ephemeralSignalExternalIds: string[] = [];
 
   const originalYouTubeKey = process.env.YOUTUBE_API_KEY;
   const originalCronSecret = process.env.CRON_SECRET;
@@ -95,7 +101,7 @@ async function main() {
     assert.equal(normalizeHashtag("#a"), null);
     assert.equal(normalizeHashtag(`#${"a".repeat(41)}`), null);
     console.log(
-      "  [PASS] Check 1/8: normalizeHashtag normalizes variants and rejects invalid tags"
+      "  [PASS] Check 1/11: normalizeHashtag normalizes variants and rejects invalid tags"
     );
 
     // -------------------------------------------------------------------------
@@ -106,7 +112,7 @@ async function main() {
     );
     assert.deepEqual(extracted, ["restaurantmarketing", "smallbusiness"]);
     console.log(
-      "  [PASS] Check 2/8: extractHashtagsFromText extracts and deduplicates normalized hashtags"
+      "  [PASS] Check 2/11: extractHashtagsFromText extracts and deduplicates normalized hashtags"
     );
 
     // -------------------------------------------------------------------------
@@ -158,7 +164,7 @@ async function main() {
       "Expected coOccurrenceCount === 2 after (A,B) and (B,A) upserts"
     );
     console.log(
-      "  [PASS] Check 3/8: upsertHashtagCoOccurrences maintains single canonical (a < b) edge with count === 2"
+      "  [PASS] Check 3/11: upsertHashtagCoOccurrences maintains single canonical (a < b) edge with count === 2"
     );
 
     // -------------------------------------------------------------------------
@@ -192,7 +198,7 @@ async function main() {
     assert.equal(parsedNews[0].tags.includes("restaurantmarketing"), true);
     assert.equal(parsedNews[0].tags.includes("cafebusiness"), true);
     console.log(
-      "  [PASS] Check 4/8: parseGoogleTrendsRss and parseGoogleNewsRss extract titles, links, and candidate tags"
+      "  [PASS] Check 4/11: parseGoogleTrendsRss and parseGoogleNewsRss extract titles, links, and candidate tags"
     );
 
     // -------------------------------------------------------------------------
@@ -238,7 +244,7 @@ async function main() {
       "Graceful degradation must preserve existing signals"
     );
     console.log(
-      "  [PASS] Check 5/8: refreshWorkspaceTrends degrades gracefully without throwing or deleting existing signals"
+      "  [PASS] Check 5/11: refreshWorkspaceTrends degrades gracefully without throwing or deleting existing signals"
     );
 
     // -------------------------------------------------------------------------
@@ -336,7 +342,7 @@ async function main() {
     assert.ok(graphPayload.nodes.length >= 3);
     assert.ok(graphPayload.nodes.every((n) => n.size > 0));
     console.log(
-      "  [PASS] Check 6/8: GET /api/v1/hashtags/graph returns velocity-sized nodes and retains cross-category neighbors"
+      "  [PASS] Check 6/11: GET /api/v1/hashtags/graph returns velocity-sized nodes and retains cross-category neighbors"
     );
 
     // -------------------------------------------------------------------------
@@ -497,7 +503,7 @@ async function main() {
     assert.equal(dupTagErr.code, "ERR-4090");
 
     console.log(
-      "  [PASS] Check 7/8: RBAC enforcement and P2002 -> 409 ERR-4090 verified across categories, trends, and hashtags"
+      "  [PASS] Check 7/11: RBAC enforcement and P2002 -> 409 ERR-4090 verified across categories, trends, and hashtags"
     );
 
     // -------------------------------------------------------------------------
@@ -539,7 +545,297 @@ async function main() {
       true
     );
     console.log(
-      "  [PASS] Check 8/8: GET /api/v1/cron/daily-refresh enforces timingSafeEqual CRON_SECRET and refreshes workspaces via withCronAdminRls"
+      "  [PASS] Check 8/11: GET /api/v1/cron/daily-refresh enforces timingSafeEqual CRON_SECRET and refreshes workspaces via withCronAdminRls"
+    );
+
+    // -------------------------------------------------------------------------
+    // Assertion 9: XML entity safety (out-of-range code points + &amp; last)
+    // -------------------------------------------------------------------------
+    const decodedEdge = decodeXmlEntities(
+      "Cafe &#9999999; &#x110000; &#xD800; &amp;lt;script&amp;gt; &amp;amp;"
+    );
+    assert.equal(decodedEdge, "Cafe    &lt;script&gt; &amp;");
+
+    const malformedEntityXml = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:ht="https://trends.google.com/trending/rss">
+  <channel>
+    <item>
+      <title>Entity &#9999999; &amp;lt;b&amp;gt;Guard&amp;lt;/b&amp;gt;</title>
+      <ht:approx_traffic>50,000+</ht:approx_traffic>
+      <description>Safe parsing for #EntityCheck &#9999999;</description>
+      <link>https://trends.google.com/trending/rss?geo=US#entity-guard</link>
+      <pubDate>Mon, 07 Dec 2026 10:00:00 GMT</pubDate>
+    </item>
+  </channel>
+</rss>`;
+    const parsedMalformed = parseGoogleTrendsRss(malformedEntityXml);
+    assert.equal(parsedMalformed.length, 1);
+    assert.equal(parsedMalformed[0].title, "Entity &lt;b&gt;Guard&lt;/b&gt;");
+    assert.equal(parsedMalformed[0].tags.includes("entitycheck"), true);
+    console.log(
+      "  [PASS] Check 9/11: decodeXmlEntities guards invalid code points (&#9999999;) and decodes &amp; last without double-unescaping"
+    );
+
+    // -------------------------------------------------------------------------
+    // Assertion 10: Keyset cursor pagination on default sort="velocity"
+    // -------------------------------------------------------------------------
+    // 10a. Multi-page pagination on GET /api/v1/trends?limit=2 (default velocity)
+    const collectedTrendIds: string[] = [];
+    const collectedTrendVelocities: number[] = [];
+    let trendCursor: string | null = null;
+    let trendExpectedTotal = 0;
+
+    for (let page = 0; page < 10; page += 1) {
+      const url = trendCursor
+        ? `http://localhost:3000/api/v1/trends?limit=2&cursor=${encodeURIComponent(trendCursor)}`
+        : "http://localhost:3000/api/v1/trends?limit=2";
+      const res = await getTrends(
+        new NextRequest(url, {
+          headers: { Authorization: `Bearer ${viewerToken}` },
+        })
+      );
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as {
+        trends: Array<{ id: string; velocityScore: number }>;
+        nextCursor: string | null;
+        total: number;
+      };
+      trendExpectedTotal = data.total;
+      for (const item of data.trends) {
+        collectedTrendIds.push(item.id);
+        collectedTrendVelocities.push(item.velocityScore);
+      }
+      trendCursor = data.nextCursor;
+      if (!trendCursor) break;
+    }
+
+    assert.ok(trendExpectedTotal >= 4, "Expected at least 4 active trends for multi-page test");
+    assert.equal(
+      collectedTrendIds.length,
+      trendExpectedTotal,
+      "Velocity keyset pagination on trends must visit every row without skipping"
+    );
+    assert.equal(
+      new Set(collectedTrendIds).size,
+      collectedTrendIds.length,
+      "Velocity keyset pagination on trends must not return duplicate rows"
+    );
+    for (let i = 1; i < collectedTrendVelocities.length; i += 1) {
+      assert.ok(
+        collectedTrendVelocities[i - 1] >= collectedTrendVelocities[i],
+        "Trends velocityScore must stay monotonically non-increasing across pages"
+      );
+    }
+
+    // 10b. Multi-page pagination on GET /api/v1/hashtags?limit=5 (default velocity)
+    const collectedTagIds: string[] = [];
+    const collectedTagVelocities: number[] = [];
+    let tagCursor: string | null = null;
+    let tagExpectedTotal = 0;
+
+    for (let page = 0; page < 10; page += 1) {
+      const url = tagCursor
+        ? `http://localhost:3000/api/v1/hashtags?limit=5&cursor=${encodeURIComponent(tagCursor)}`
+        : "http://localhost:3000/api/v1/hashtags?limit=5";
+      const res = await getHashtags(
+        new NextRequest(url, {
+          headers: { Authorization: `Bearer ${viewerToken}` },
+        })
+      );
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as {
+        hashtags: Array<{ id: string; velocityScore: number }>;
+        nextCursor: string | null;
+        total: number;
+      };
+      tagExpectedTotal = data.total;
+      for (const item of data.hashtags) {
+        collectedTagIds.push(item.id);
+        collectedTagVelocities.push(item.velocityScore);
+      }
+      tagCursor = data.nextCursor;
+      if (!tagCursor) break;
+    }
+
+    assert.ok(tagExpectedTotal >= 12, "Expected at least 12 hashtags for multi-page test");
+    assert.equal(
+      collectedTagIds.length,
+      tagExpectedTotal,
+      "Velocity keyset pagination on hashtags must visit every row without skipping"
+    );
+    assert.equal(
+      new Set(collectedTagIds).size,
+      collectedTagIds.length,
+      "Velocity keyset pagination on hashtags must not return duplicate rows"
+    );
+    for (let i = 1; i < collectedTagVelocities.length; i += 1) {
+      assert.ok(
+        collectedTagVelocities[i - 1] >= collectedTagVelocities[i],
+        "Hashtags velocityScore must stay monotonically non-increasing across pages"
+      );
+    }
+    console.log(
+      "  [PASS] Check 10/11: Multi-page keyset pagination on default sort=\"velocity\" preserves order with zero skips or duplicates"
+    );
+
+    // -------------------------------------------------------------------------
+    // Assertion 11: Concurrent PG16 atomic upserts + mocked RSS TTL caching & batch deltas
+    // -------------------------------------------------------------------------
+    const raceTagA = `racea${suffix.slice(-5)}`;
+    const raceTagB = `raceb${suffix.slice(-5)}`;
+    ephemeralTagNames.push(raceTagA, raceTagB);
+
+    await Promise.all([
+      upsertHashtagCoOccurrences(workspaceId, [raceTagA, raceTagB], createdCategoryId),
+      upsertHashtagCoOccurrences(workspaceId, [raceTagB, raceTagA], createdCategoryId),
+    ]);
+
+    const batchTagA = `batcha${suffix.slice(-5)}`;
+    const batchTagB = `batchb${suffix.slice(-5)}`;
+    const batchTagC = `batchc${suffix.slice(-5)}`;
+    ephemeralTagNames.push(batchTagA, batchTagB, batchTagC);
+
+    const oldPubDate = new Date(Date.now() - 24 * 60 * 60 * 1000).toUTCString();
+    const mockedTrendsXml = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:ht="https://trends.google.com/trending/rss">
+  <channel>
+    <item>
+      <title>Mocked Daily Trend ${suffix}</title>
+      <ht:approx_traffic>120,000+</ht:approx_traffic>
+      <description>Using #${batchTagA} #${batchTagB} and #${batchTagC} for quick booking reels.</description>
+      <link>https://trends.google.com/trending/rss?geo=US#mock-${suffix}</link>
+      <pubDate>${oldPubDate}</pubDate>
+    </item>
+  </channel>
+</rss>`;
+
+    const mockedNewsXml = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <item>
+      <title>Mocked Category News One ${suffix}</title>
+      <link>https://news.google.com/rss/articles/mock-news-1-${suffix}</link>
+      <guid isPermaLink="false">mock-news-guid-1-${suffix}</guid>
+      <pubDate>${oldPubDate}</pubDate>
+      <description>Creators pair #${batchTagA} #${batchTagB} with #${batchTagC} for higher conversion.</description>
+      <source url="https://example.com">Mock Press</source>
+    </item>
+  </channel>
+</rss>`;
+
+    const fetchedUrls: string[] = [];
+    const mockedRssFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      fetchedUrls.push(url);
+      if (url.includes("trends.google.com")) {
+        return new Response(mockedTrendsXml, {
+          status: 200,
+          headers: { "Content-Type": "application/rss+xml" },
+        });
+      }
+      if (url.includes("news.google.com")) {
+        return new Response(mockedNewsXml, {
+          status: 200,
+          headers: { "Content-Type": "application/rss+xml" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    };
+
+    delete process.env.YOUTUBE_API_KEY;
+    const beforeIngestMs = Date.now();
+    const firstRefresh = await refreshWorkspaceTrends(workspaceId, {
+      force: true,
+      categoryId: createdCategoryId!,
+      fetchImpl: mockedRssFetch,
+    });
+
+    assert.equal(firstRefresh.signalsCreated, 2, "Expected 2 mocked RSS signals created");
+    assert.ok(
+      firstRefresh.coOccurrencesUpdated >= 1,
+      "Expected batched co-occurrence edge to be upserted"
+    );
+
+    const persistedVerify = await withTenantRls(workspaceId, async (tx) => {
+      const signals = await tx.trendSignal.findMany({
+        where: {
+          tenantId: workspaceId!,
+          title: { contains: suffix },
+          source: { in: ["google_trends", "google_news"] },
+        },
+        select: {
+          externalId: true,
+          source: true,
+          observedAt: true,
+          rawMetadataJson: true,
+        },
+      });
+      const tags = await tx.trackedHashtag.findMany({
+        where: { tenantId: workspaceId!, tag: { in: [batchTagA, batchTagB] } },
+        select: { id: true, tag: true },
+      });
+      const sortedIds = tags.map((t) => t.id).sort();
+      const edge =
+        sortedIds.length === 2
+          ? await tx.hashtagCoOccurrence.findUnique({
+              where: {
+                tenantId_hashtagAId_hashtagBId: {
+                  tenantId: workspaceId!,
+                  hashtagAId: sortedIds[0],
+                  hashtagBId: sortedIds[1],
+                },
+              },
+            })
+          : null;
+      return { signals, edge };
+    });
+
+    assert.equal(persistedVerify.signals.length, 2);
+    for (const sig of persistedVerify.signals) {
+      ephemeralSignalExternalIds.push(sig.externalId);
+      // observedAt must reflect ingestion time (not the 24h-old upstream pubDate)
+      assert.ok(
+        sig.observedAt.getTime() >= beforeIngestMs - 5_000,
+        "TrendSignal.observedAt must record actual ingestion timestamp for TTL caching"
+      );
+      const meta = JSON.parse(sig.rawMetadataJson) as { publishedAt?: string };
+      assert.ok(
+        typeof meta.publishedAt === "string" && meta.publishedAt.length > 0,
+        "Upstream publishedAt must be preserved inside rawMetadataJson"
+      );
+    }
+    assert.ok(persistedVerify.edge, "Expected batched co-occurrence edge to exist");
+    assert.equal(
+      persistedVerify.edge.coOccurrenceCount,
+      2,
+      "Expected aggregated coOccurrenceCount === 2 across both mocked RSS items"
+    );
+
+    // Second non-forced refresh must skip fresh google_trends & google_news via TTL cache
+    const fetchCountBeforeSecond = fetchedUrls.length;
+    const secondRefresh = await refreshWorkspaceTrends(workspaceId, {
+      force: false,
+      categoryId: createdCategoryId!,
+      fetchImpl: mockedRssFetch,
+    });
+    assert.equal(
+      secondRefresh.sourcesSkippedFresh.includes("google_trends"),
+      true,
+      "Expected google_trends to be skipped as fresh on second non-forced refresh"
+    );
+    assert.equal(
+      secondRefresh.sourcesSkippedFresh.includes("google_news"),
+      true,
+      "Expected google_news (category-scoped) to be skipped as fresh on second non-forced refresh"
+    );
+    assert.equal(
+      fetchedUrls.length,
+      fetchCountBeforeSecond,
+      "Expected zero RSS HTTP fetches when feeds are fresh within TTL"
+    );
+
+    console.log(
+      "  [PASS] Check 11/11: Concurrent PG16 atomic upserts, batched co-occurrence deltas, and ingestion-time TTL caching verified"
     );
 
     // Cleanup via API endpoints for created resources
@@ -588,7 +884,7 @@ async function main() {
       createdCategoryId = null;
     }
 
-    console.log("\nAll 8/8 trend & hashtag graph verification checks passed.");
+    console.log("\nAll 11/11 trend & hashtag graph verification checks passed.");
   } finally {
     globalThis.fetch = originalFetch;
     if (originalYouTubeKey !== undefined) {
@@ -605,11 +901,20 @@ async function main() {
     if (workspaceId) {
       const tagAlpha = `alpha${suffix.slice(-6)}`;
       const tagBeta = `beta${suffix.slice(-6)}`;
+      const tagsToDelete = [tagAlpha, tagBeta, ...ephemeralTagNames];
       await withTenantRls(workspaceId, async (tx) => {
+        if (ephemeralSignalExternalIds.length > 0) {
+          await tx.trendSignal.deleteMany({
+            where: {
+              tenantId: workspaceId!,
+              externalId: { in: ephemeralSignalExternalIds },
+            },
+          });
+        }
         await tx.trackedHashtag.deleteMany({
           where: {
             tenantId: workspaceId!,
-            tag: { in: [tagAlpha, tagBeta] },
+            tag: { in: tagsToDelete },
           },
         });
         if (createdHashtagId) {

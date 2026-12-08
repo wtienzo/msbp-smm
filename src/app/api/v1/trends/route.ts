@@ -4,7 +4,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { withTenantRls } from "@/lib/prisma";
 import {
-  encodeCursor,
   isPrismaUniqueConstraintError,
   parsePaginationParams,
   problemJson,
@@ -115,20 +114,77 @@ function serializeTrend(signal: {
   };
 }
 
+type TrendSortMode = "velocity" | "recent";
+
+interface TrendKeysetCursor {
+  id: string;
+  ts: number;
+  sort: TrendSortMode;
+  val?: number;
+}
+
+function encodeTrendCursor(payload: TrendKeysetCursor): string {
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+}
+
+function decodeTrendCursor(raw: string | null): TrendKeysetCursor | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(raw, "base64url").toString("utf8")
+    ) as Partial<TrendKeysetCursor>;
+    if (
+      typeof parsed.id !== "string" ||
+      typeof parsed.ts !== "number" ||
+      !Number.isFinite(parsed.ts)
+    ) {
+      return null;
+    }
+    const sort: TrendSortMode =
+      parsed.sort === "velocity" || parsed.sort === "recent"
+        ? parsed.sort
+        : "recent";
+    if (
+      sort === "velocity" &&
+      (typeof parsed.val !== "number" || !Number.isFinite(parsed.val))
+    ) {
+      return null;
+    }
+    return {
+      id: parsed.id,
+      ts: parsed.ts,
+      sort,
+      ...(typeof parsed.val === "number" ? { val: parsed.val } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function GET(request: NextRequest) {
   const auth = await requireWorkspaceAuth(request, {
     instance: "/api/v1/trends",
   });
   if (!auth.ok) return auth.response;
 
-  const { limit, cursor } = parsePaginationParams(request);
+  const { limit } = parsePaginationParams(request);
   const { searchParams } = new URL(request.url);
   const scopeParam = searchParams.get("scope")?.trim();
   const sourceParam = searchParams.get("source")?.trim();
   const statusParam = searchParams.get("status")?.trim() ?? "active";
   const categoryIdParam = searchParams.get("categoryId")?.trim();
   const qParam = searchParams.get("q")?.trim();
-  const sortParam = searchParams.get("sort")?.trim() ?? "velocity";
+  const rawSortParam = searchParams.get("sort")?.trim() || null;
+  const keysetCursor = decodeTrendCursor(searchParams.get("cursor"));
+
+  const effectiveSort: TrendSortMode =
+    rawSortParam === "recent"
+      ? "recent"
+      : rawSortParam === "velocity"
+        ? "velocity"
+        : keysetCursor && keysetCursor.sort === "recent"
+          ? "recent"
+          : "velocity";
 
   const where: Prisma.TrendSignalWhereInput = {
     tenantId: auth.tenantId,
@@ -170,16 +226,32 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  const useRecentOrder = sortParam === "recent" || cursor !== null;
-
-  if (cursor) {
-    const cursorDate = new Date(cursor.ts);
-    andClauses.push({
-      OR: [
-        { createdAt: { lt: cursorDate } },
-        { createdAt: cursorDate, id: { lt: cursor.id } },
-      ],
-    });
+  if (keysetCursor && keysetCursor.sort === effectiveSort) {
+    if (effectiveSort === "velocity" && typeof keysetCursor.val === "number") {
+      const cursorObserved = new Date(keysetCursor.ts);
+      andClauses.push({
+        OR: [
+          { velocityScore: { lt: keysetCursor.val } },
+          {
+            velocityScore: keysetCursor.val,
+            observedAt: { lt: cursorObserved },
+          },
+          {
+            velocityScore: keysetCursor.val,
+            observedAt: cursorObserved,
+            id: { lt: keysetCursor.id },
+          },
+        ],
+      });
+    } else if (effectiveSort === "recent") {
+      const cursorDate = new Date(keysetCursor.ts);
+      andClauses.push({
+        OR: [
+          { createdAt: { lt: cursorDate } },
+          { createdAt: cursorDate, id: { lt: keysetCursor.id } },
+        ],
+      });
+    }
   }
 
   if (andClauses.length > 0) {
@@ -199,13 +271,16 @@ export async function GET(request: NextRequest) {
     ];
   }
 
+  const orderBy: Prisma.TrendSignalOrderByWithRelationInput[] =
+    effectiveSort === "recent"
+      ? [{ createdAt: "desc" }, { id: "desc" }]
+      : [{ velocityScore: "desc" }, { observedAt: "desc" }, { id: "desc" }];
+
   const { items, total } = await withTenantRls(auth.tenantId, async (tx) => {
     const [rows, count] = await Promise.all([
       tx.trendSignal.findMany({
         where,
-        orderBy: useRecentOrder
-          ? [{ createdAt: "desc" }, { id: "desc" }]
-          : [{ velocityScore: "desc" }, { observedAt: "desc" }, { id: "desc" }],
+        orderBy,
         take: limit + 1,
         include: {
           category: {
@@ -226,7 +301,18 @@ export async function GET(request: NextRequest) {
   const lastItem = pageItems[pageItems.length - 1];
   const nextCursor =
     hasMore && lastItem
-      ? encodeCursor({ id: lastItem.id, ts: lastItem.createdAt.getTime() })
+      ? effectiveSort === "recent"
+        ? encodeTrendCursor({
+            sort: "recent",
+            ts: lastItem.createdAt.getTime(),
+            id: lastItem.id,
+          })
+        : encodeTrendCursor({
+            sort: "velocity",
+            val: lastItem.velocityScore,
+            ts: lastItem.observedAt.getTime(),
+            id: lastItem.id,
+          })
       : null;
 
   return NextResponse.json(
