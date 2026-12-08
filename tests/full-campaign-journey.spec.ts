@@ -10,6 +10,8 @@ const TEST_BRIEF_TOPIC =
   "Three-second before-and-after booking turnaround for local salons";
 const TEST_GDRIVE_URL =
   "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view";
+const TEST_DROPBOX_URL =
+  "https://www.dropbox.com/s/abc123/promo.mp4?dl=0";
 const TEST_YOUTUBE_SHORTS_URL = "https://youtube.com/shorts/dQw4w9WgXcQ";
 
 function attachRuntimeErrorCollectors(page: Page) {
@@ -121,7 +123,10 @@ async function cleanupTestJourneyData() {
       }
 
       await tx.mediaAsset.deleteMany({
-        where: { tenantId: workspace.id, publicUrl: TEST_GDRIVE_URL },
+        where: {
+          tenantId: workspace.id,
+          publicUrl: { in: [TEST_GDRIVE_URL, TEST_DROPBOX_URL] },
+        },
       });
 
       if (recIds.length > 0 || campaignIds.length > 0) {
@@ -281,7 +286,29 @@ test.describe("Full campaign workflow: /campaigns -> /studio -> /calendar -> /ac
     });
     await expect(openExternalLink).toBeVisible();
     await expect(openExternalLink).toHaveAttribute("href", TEST_GDRIVE_URL);
+    await expect(
+      publishDrawer.getByText(/manual 9:16 confirmed/i)
+    ).toBeVisible();
     // Viewer page links MUST NOT render a broken <video> player
+    await expect(publishDrawer.locator("video")).toHaveCount(0);
+
+    // Replace with a Dropbox share link ending in .mp4?dl=0 — must ALSO render as external viewer link, never <video>
+    await publishDrawer
+      .getByRole("button", { name: /^replace video$/i })
+      .click();
+    await publishDrawer.getByLabel(/^video url$/i).fill(TEST_DROPBOX_URL);
+    await publishDrawer
+      .getByLabel(/confirm this video is vertical 9:16/i)
+      .check();
+    await publishDrawer
+      .getByRole("button", { name: /^attach video link$/i })
+      .click();
+
+    await expect(openExternalLink).toBeVisible();
+    await expect(openExternalLink).toHaveAttribute("href", TEST_DROPBOX_URL);
+    await expect(
+      publishDrawer.getByText(/manual 9:16 confirmed/i)
+    ).toBeVisible();
     await expect(publishDrawer.locator("video")).toHaveCount(0);
 
     // Copy caption & hashtags

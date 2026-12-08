@@ -172,6 +172,26 @@ function isSafeMediaHref(url: string | null | undefined): boolean {
   return isSafeHttpUrl(url);
 }
 
+function isCloudViewerHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (
+    host === "drive.google.com" ||
+    host === "docs.google.com" ||
+    host === "dropbox.com" ||
+    host.endsWith(".dropbox.com") ||
+    host === "loom.com" ||
+    host.endsWith(".loom.com") ||
+    host === "onedrive.live.com" ||
+    host === "1drv.ms" ||
+    host === "frame.io" ||
+    host.endsWith(".frame.io") ||
+    host === "f.io"
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isDirectVideoMedia(asset: CalendarMediaAsset): boolean {
   if (
     asset.storageProvider === "cloudflare_r2" ||
@@ -179,8 +199,14 @@ function isDirectVideoMedia(asset: CalendarMediaAsset): boolean {
   ) {
     return true;
   }
+  if (asset.specCheckMode !== "automated") {
+    return false;
+  }
   try {
     const parsed = new URL(asset.publicUrl);
+    if (isCloudViewerHost(parsed.hostname)) {
+      return false;
+    }
     return /\.(mp4|mov|webm|m4v)$/i.test(parsed.pathname);
   } catch {
     return false;
