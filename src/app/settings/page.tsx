@@ -68,6 +68,7 @@ export default async function SettingsPage() {
           name: c.name,
           description: c.description,
           keywords: safeJsonParse<string[]>(c.keywordsJson, []),
+          youtubeCategoryId: c.youtubeCategoryId,
           subreddits: safeJsonParse<string[]>(c.subredditsJson, []),
           isActive: c.isActive,
           signalCount: c._count.trendSignals,

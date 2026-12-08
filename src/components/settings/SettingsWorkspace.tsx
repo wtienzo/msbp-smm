@@ -34,6 +34,7 @@ export interface SettingsCategory {
   name: string;
   description: string;
   keywords: string[];
+  youtubeCategoryId: string | null;
   subreddits: string[];
   isActive: boolean;
   signalCount: number;
@@ -159,8 +160,24 @@ export function SettingsWorkspace({
   const [catName, setCatName] = useState("");
   const [catDescription, setCatDescription] = useState("");
   const [catKeywords, setCatKeywords] = useState("");
+  const [catYoutubeCategoryId, setCatYoutubeCategoryId] = useState("");
   const [catSubreddits, setCatSubreddits] = useState("");
   const [addingCategory, setAddingCategory] = useState(false);
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(
+    null
+  );
+  const [editCatName, setEditCatName] = useState("");
+  const [editCatDescription, setEditCatDescription] = useState("");
+  const [editCatKeywords, setEditCatKeywords] = useState("");
+  const [editCatYoutubeCategoryId, setEditCatYoutubeCategoryId] = useState("");
+  const [editCatSubreddits, setEditCatSubreddits] = useState("");
+  const [savingCategoryId, setSavingCategoryId] = useState<string | null>(null);
+  const [confirmDeleteCategoryId, setConfirmDeleteCategoryId] = useState<
+    string | null
+  >(null);
+  const [deletingCategoryId, setDeletingCategoryId] = useState<string | null>(
+    null
+  );
   const [togglingCategoryId, setTogglingCategoryId] = useState<string | null>(
     null
   );
@@ -477,6 +494,7 @@ export function SettingsWorkspace({
           name: catName,
           description: catDescription,
           keywords: parseCommaList(catKeywords),
+          youtubeCategoryId: catYoutubeCategoryId.trim() || null,
           subreddits: parseCommaList(catSubreddits),
         }),
       });
@@ -498,6 +516,7 @@ export function SettingsWorkspace({
       setCatName("");
       setCatDescription("");
       setCatKeywords("");
+      setCatYoutubeCategoryId("");
       setCatSubreddits("");
       setCategoryFeedback({
         type: "success",
@@ -510,6 +529,119 @@ export function SettingsWorkspace({
       });
     } finally {
       setAddingCategory(false);
+    }
+  }
+
+  function startEditCategory(category: SettingsCategory) {
+    setConfirmDeleteCategoryId(null);
+    setCategoryFeedback(null);
+    setEditingCategoryId(category.id);
+    setEditCatName(category.name);
+    setEditCatDescription(category.description);
+    setEditCatKeywords(category.keywords.join(", "));
+    setEditCatYoutubeCategoryId(category.youtubeCategoryId ?? "");
+    setEditCatSubreddits(category.subreddits.join(", "));
+  }
+
+  function cancelEditCategory() {
+    setEditingCategoryId(null);
+    setEditCatName("");
+    setEditCatDescription("");
+    setEditCatKeywords("");
+    setEditCatYoutubeCategoryId("");
+    setEditCatSubreddits("");
+  }
+
+  async function handleSaveCategory(e: React.FormEvent, categoryId: string) {
+    e.preventDefault();
+    if (!isAdmin) return;
+
+    setSavingCategoryId(categoryId);
+    setCategoryFeedback(null);
+
+    try {
+      const res = await fetch(`/api/v1/categories/${categoryId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: editCatName,
+          description: editCatDescription,
+          keywords: parseCommaList(editCatKeywords),
+          youtubeCategoryId: editCatYoutubeCategoryId.trim() || null,
+          subreddits: parseCommaList(editCatSubreddits),
+        }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        detail?: string;
+        category?: SettingsCategory;
+      };
+
+      if (!res.ok || !data.category) {
+        setCategoryFeedback({
+          type: "error",
+          text: data.detail ?? "Could not save trend category changes.",
+        });
+        return;
+      }
+
+      setCategories((prev) =>
+        prev.map((c) => (c.id === categoryId ? data.category! : c))
+      );
+      cancelEditCategory();
+      setCategoryFeedback({
+        type: "success",
+        text: `Saved changes to "${data.category.name}".`,
+      });
+    } catch {
+      setCategoryFeedback({
+        type: "error",
+        text: "Network error while saving trend category.",
+      });
+    } finally {
+      setSavingCategoryId(null);
+    }
+  }
+
+  async function handleDeleteCategory(category: SettingsCategory) {
+    if (!isAdmin) return;
+    setDeletingCategoryId(category.id);
+    setCategoryFeedback(null);
+
+    try {
+      const res = await fetch(`/api/v1/categories/${category.id}`, {
+        method: "DELETE",
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        detail?: string;
+        deleted?: boolean;
+      };
+
+      if (!res.ok) {
+        setCategoryFeedback({
+          type: "error",
+          text: data.detail ?? "Could not delete trend category.",
+        });
+        return;
+      }
+
+      setCategories((prev) => prev.filter((c) => c.id !== category.id));
+      if (editingCategoryId === category.id) {
+        cancelEditCategory();
+      }
+      setConfirmDeleteCategoryId(null);
+      setCategoryFeedback({
+        type: "success",
+        text: `Deleted trend category "${category.name}".`,
+      });
+    } catch {
+      setCategoryFeedback({
+        type: "error",
+        text: "Network error while deleting trend category.",
+      });
+    } finally {
+      setDeletingCategoryId(null);
     }
   }
 
@@ -1256,6 +1388,23 @@ export function SettingsWorkspace({
               </div>
               <div>
                 <label
+                  htmlFor="category-youtube-id"
+                  className="mb-1 block text-xs font-medium text-[var(--ink)]"
+                >
+                  YouTube category ID (optional)
+                </label>
+                <input
+                  id="category-youtube-id"
+                  type="text"
+                  maxLength={20}
+                  value={catYoutubeCategoryId}
+                  onChange={(e) => setCatYoutubeCategoryId(e.target.value)}
+                  placeholder="26"
+                  className="input-field font-mono"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label
                   htmlFor="category-subreddits"
                   className="mb-1 block text-xs font-medium text-[var(--ink)]"
                 >
@@ -1284,67 +1433,275 @@ export function SettingsWorkspace({
         )}
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          {categories.map((cat) => (
-            <div
-              key={cat.id}
-              className="flex flex-col justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--canvas)] p-4"
-            >
-              <div className="space-y-1.5">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-semibold text-[var(--ink)]">
-                      {cat.name}
-                    </div>
-                    <div className="font-mono text-[11px] text-[var(--ink-muted)]">
-                      {cat.slug}
-                    </div>
-                  </div>
-                  <span
-                    className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
-                      cat.isActive
-                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                        : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--ink-muted)]"
-                    }`}
-                  >
-                    {cat.isActive ? "Active" : "Paused"}
-                  </span>
-                </div>
-                {cat.description && (
-                  <p className="text-xs text-[var(--ink-secondary)]">
-                    {cat.description}
-                  </p>
-                )}
-                {cat.keywords.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {cat.keywords.map((kw) => (
-                      <span
-                        key={kw}
-                        className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)]"
-                      >
-                        {kw}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
+          {categories.map((cat) => {
+            const isEditing = isAdmin && editingCategoryId === cat.id;
+            const isConfirmingDelete =
+              isAdmin && confirmDeleteCategoryId === cat.id;
+            const isBusy =
+              togglingCategoryId === cat.id ||
+              savingCategoryId === cat.id ||
+              deletingCategoryId === cat.id;
 
-              <div className="flex items-center justify-between border-t border-[var(--border)] pt-2.5 text-xs text-[var(--ink-muted)]">
-                <span className="tabular-nums">
-                  {cat.signalCount} signals, {cat.hashtagCount} hashtags
-                </span>
-                {isAdmin && (
-                  <button
-                    type="button"
-                    disabled={togglingCategoryId === cat.id}
-                    onClick={() => handleToggleCategory(cat)}
-                    className="btn-secondary py-1 px-2.5 text-xs"
+            return (
+              <div
+                key={cat.id}
+                className="flex flex-col justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--canvas)] p-4"
+              >
+                {isEditing ? (
+                  <form
+                    onSubmit={(e) => handleSaveCategory(e, cat.id)}
+                    className="space-y-3"
                   >
-                    {cat.isActive ? "Pause" : "Activate"}
-                  </button>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[var(--ink)]">
+                        Edit category
+                      </span>
+                      <span className="font-mono text-[11px] text-[var(--ink-muted)]">
+                        {cat.slug}
+                      </span>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      <div>
+                        <label
+                          htmlFor={`edit-category-name-${cat.id}`}
+                          className="mb-1 block text-xs font-medium text-[var(--ink)]"
+                        >
+                          Edit category name
+                        </label>
+                        <input
+                          id={`edit-category-name-${cat.id}`}
+                          type="text"
+                          required
+                          minLength={2}
+                          value={editCatName}
+                          onChange={(e) => setEditCatName(e.target.value)}
+                          className="input-field"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={`edit-category-description-${cat.id}`}
+                          className="mb-1 block text-xs font-medium text-[var(--ink)]"
+                        >
+                          Edit category description
+                        </label>
+                        <input
+                          id={`edit-category-description-${cat.id}`}
+                          type="text"
+                          value={editCatDescription}
+                          onChange={(e) =>
+                            setEditCatDescription(e.target.value)
+                          }
+                          className="input-field"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={`edit-category-keywords-${cat.id}`}
+                          className="mb-1 block text-xs font-medium text-[var(--ink)]"
+                        >
+                          Edit keywords (comma-separated)
+                        </label>
+                        <input
+                          id={`edit-category-keywords-${cat.id}`}
+                          type="text"
+                          value={editCatKeywords}
+                          onChange={(e) => setEditCatKeywords(e.target.value)}
+                          className="input-field"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <div>
+                          <label
+                            htmlFor={`edit-category-youtube-id-${cat.id}`}
+                            className="mb-1 block text-xs font-medium text-[var(--ink)]"
+                          >
+                            Edit YouTube category ID (optional)
+                          </label>
+                          <input
+                            id={`edit-category-youtube-id-${cat.id}`}
+                            type="text"
+                            maxLength={20}
+                            value={editCatYoutubeCategoryId}
+                            onChange={(e) =>
+                              setEditCatYoutubeCategoryId(e.target.value)
+                            }
+                            placeholder="26"
+                            className="input-field font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor={`edit-category-subreddits-${cat.id}`}
+                            className="mb-1 block text-xs font-medium text-[var(--ink)]"
+                          >
+                            Edit subreddits (comma-separated, optional)
+                          </label>
+                          <input
+                            id={`edit-category-subreddits-${cat.id}`}
+                            type="text"
+                            value={editCatSubreddits}
+                            onChange={(e) =>
+                              setEditCatSubreddits(e.target.value)
+                            }
+                            placeholder="Baking, Coffee"
+                            className="input-field"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] pt-3">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={cancelEditCategory}
+                        className="btn-secondary py-1 px-2.5 text-xs"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={isBusy}
+                        className="btn-primary py-1 px-3 text-xs"
+                      >
+                        {savingCategoryId === cat.id
+                          ? "Saving..."
+                          : "Save category"}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <>
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-sm font-semibold text-[var(--ink)]">
+                            {cat.name}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-[11px] text-[var(--ink-muted)]">
+                              {cat.slug}
+                            </span>
+                            {cat.youtubeCategoryId && (
+                              <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                                YouTube #{cat.youtubeCategoryId}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                            cat.isActive
+                              ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                              : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--ink-muted)]"
+                          }`}
+                        >
+                          {cat.isActive ? "Active" : "Paused"}
+                        </span>
+                      </div>
+
+                      {cat.description && (
+                        <p className="text-xs text-[var(--ink-secondary)]">
+                          {cat.description}
+                        </p>
+                      )}
+
+                      {(cat.keywords.length > 0 ||
+                        cat.subreddits.length > 0) && (
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {cat.keywords.map((kw) => (
+                            <span
+                              key={kw}
+                              className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)]"
+                            >
+                              {kw}
+                            </span>
+                          ))}
+                          {cat.subreddits.map((sub) => (
+                            <span
+                              key={sub}
+                              className="rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[11px] text-[var(--accent)]"
+                            >
+                              r/{sub}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5 text-xs text-[var(--ink-muted)]">
+                      <span className="tabular-nums">
+                        {cat.signalCount} signals, {cat.hashtagCount} hashtags
+                      </span>
+                      {isAdmin && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {isConfirmingDelete ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleDeleteCategory(cat)}
+                                className="rounded-md border border-[#f8c6c2] bg-[#b42318] px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-[#912018] cursor-pointer disabled:opacity-55"
+                              >
+                                {deletingCategoryId === cat.id
+                                  ? "Deleting..."
+                                  : "Confirm delete"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => setConfirmDeleteCategoryId(null)}
+                                className="btn-secondary py-1 px-2.5 text-xs"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                aria-label={`Edit ${cat.name}`}
+                                disabled={isBusy}
+                                onClick={() => startEditCategory(cat)}
+                                className="btn-secondary py-1 px-2.5 text-xs"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleToggleCategory(cat)}
+                                className="btn-secondary py-1 px-2.5 text-xs"
+                              >
+                                {cat.isActive ? "Pause" : "Activate"}
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Delete ${cat.name}`}
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setEditingCategoryId(null);
+                                  setConfirmDeleteCategoryId(cat.id);
+                                }}
+                                className="rounded-md border border-[#f8c6c2] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[#b42318] transition-colors hover:bg-[#feeceb] cursor-pointer disabled:opacity-55"
+                              >
+                                Delete
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </>
                 )}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
 

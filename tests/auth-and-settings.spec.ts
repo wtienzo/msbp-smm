@@ -8,6 +8,7 @@ const runId = Date.now().toString(36);
 const createdWorkspaceSlug = `niche-test-restaurants-${runId}`;
 const createdViewerEmail = `viewer-${runId}@msbp-smm.io`;
 const createdCategoryName = `Local Bakeries ${runId}`;
+const updatedCategoryName = `Artisan Bakeries ${runId}`;
 const createdCategorySlug = `local-bakeries-${runId}`;
 
 function attachRuntimeErrorCollectors(page: Page) {
@@ -195,19 +196,66 @@ test.describe("Auth, Workspace Shell, Command Center & Settings", () => {
       page.getByRole("cell", { name: new RegExp(createdViewerEmail, "i") })
     ).toBeVisible();
 
-    // 3. Add a custom trend category
-    await page.getByLabel(/category name/i).fill(createdCategoryName);
+    // 3. Add, edit, and delete a custom trend category (full CRUD)
+    await page.getByLabel(/^category name$/i).fill(createdCategoryName);
     await page
-      .getByLabel(/category description/i)
+      .getByLabel(/^category description$/i)
       .fill("Artisan sourdough, pastry drops, and morning cafe promos.");
     await page
-      .getByLabel(/keywords/i)
+      .getByLabel(/^keywords \(comma-separated\)$/i)
       .fill("local bakery, sourdough, morning coffee");
+    await page
+      .getByLabel(/^youtube category id \(optional\)$/i)
+      .fill("26");
+    await page
+      .getByLabel(/^subreddits \(comma-separated, optional\)$/i)
+      .fill("Baking, Coffee");
     await page.getByRole("button", { name: /add category/i }).click();
 
     await expect(
       page.getByText(createdCategoryName, { exact: true })
     ).toBeVisible();
+    await expect(page.getByText("r/Baking", { exact: true })).toBeVisible();
+
+    // Edit the newly created custom category
+    await page
+      .getByRole("button", { name: new RegExp(`edit ${createdCategoryName}`, "i") })
+      .click();
+
+    await page
+      .getByLabel(/^edit category name$/i)
+      .fill(updatedCategoryName);
+    await page
+      .getByLabel(/^edit category description$/i)
+      .fill("Neighborhood bakeries, croissants, and weekend espresso specials.");
+    await page
+      .getByLabel(/^edit keywords \(comma-separated\)$/i)
+      .fill("artisan bakery, croissants");
+    await page
+      .getByLabel(/^edit youtube category id \(optional\)$/i)
+      .fill("22");
+    await page
+      .getByLabel(/^edit subreddits \(comma-separated, optional\)$/i)
+      .fill("Breadit, Coffee");
+    await page.getByRole("button", { name: /save category/i }).click();
+
+    await expect(
+      page.getByText(updatedCategoryName, { exact: true })
+    ).toBeVisible();
+    await expect(page.getByText("r/Breadit", { exact: true })).toBeVisible();
+    await expect(page.getByText("artisan bakery", { exact: true })).toBeVisible();
+
+    // Delete the edited custom category (with inline confirmation)
+    await page
+      .getByRole("button", {
+        name: new RegExp(`delete ${updatedCategoryName}`, "i"),
+      })
+      .click();
+    await page.getByRole("button", { name: /confirm delete/i }).click();
+
+    await expect(
+      page.getByText(updatedCategoryName, { exact: true })
+    ).toHaveCount(0);
 
     // 4. Verify live integration health & Phase 2 / Phase 3 roadmap cards
     await expect(
