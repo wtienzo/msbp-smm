@@ -469,6 +469,9 @@ export function SettingsWorkspace({
         type: "success",
         text: `Updated ${data.user.email}.`,
       });
+      if (userId === currentUser.id) {
+        router.refresh();
+      }
     } catch {
       setTeamFeedback({
         type: "error",

@@ -1,11 +1,8 @@
 import type { Metadata } from "next";
 import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
-import { SmmShell } from "@/components/shell/SmmShell";
+import { SmmShell, type SmmShellContext } from "@/components/shell/SmmShell";
 import { getSession } from "@/lib/smm/auth";
-import {
-  getWorkspaceContext,
-  type WorkspaceShellContext,
-} from "@/lib/smm/workspace-context";
+import { getWorkspaceContext } from "@/lib/smm/workspace-context";
 import "./globals.css";
 
 const plusJakarta = Plus_Jakarta_Sans({
@@ -37,11 +34,33 @@ export default async function RootLayout({
   children: React.ReactNode;
 }>) {
   const session = await getSession();
-  let context: WorkspaceShellContext | null = null;
+  let context: SmmShellContext | null = null;
 
   if (session) {
     try {
-      context = await getWorkspaceContext();
+      const fullContext = await getWorkspaceContext();
+      // Serialize only minimal UI fields across the RSC -> Client boundary
+      // (never forward raw session claims such as sid, sub, iat, exp, or authorized_tenants).
+      context = {
+        user: {
+          name: fullContext.user.name,
+          role: fullContext.user.role,
+        },
+        workspace: {
+          id: fullContext.workspace.id,
+          name: fullContext.workspace.name,
+          slug: fullContext.workspace.slug,
+          brandVoice: fullContext.workspace.brandVoice,
+          timezone: fullContext.workspace.timezone,
+          status: fullContext.workspace.status,
+        },
+        workspaces: fullContext.workspaces.map((ws) => ({
+          id: ws.id,
+          name: ws.name,
+          slug: ws.slug,
+          role: ws.role,
+        })),
+      };
     } catch {
       // Unauthenticated or revoked session: skip shell here so /login never loops.
       // Protected page components still call getWorkspaceContext() directly and redirect.

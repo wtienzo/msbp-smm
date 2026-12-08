@@ -418,8 +418,15 @@ export default async function CommandCenterPage() {
                         {tag.tag}
                       </span>
                     </div>
-                    <span className="ml-2 shrink-0 font-mono text-xs font-semibold text-[var(--accent)] tabular-nums">
-                      +{tag.momentumDeltaPct.toFixed(1)}%
+                    <span
+                      className={`ml-2 shrink-0 font-mono text-xs font-semibold tabular-nums ${
+                        tag.momentumDeltaPct >= 0
+                          ? "text-[var(--accent)]"
+                          : "text-[var(--ink-muted)]"
+                      }`}
+                    >
+                      {tag.momentumDeltaPct >= 0 ? "+" : ""}
+                      {tag.momentumDeltaPct.toFixed(1)}%
                     </span>
                   </div>
                 ))}
