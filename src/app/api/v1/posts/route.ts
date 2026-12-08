@@ -11,6 +11,7 @@ import {
 } from "@/lib/smm/api-helpers";
 import { requireWorkspaceAuth } from "@/lib/smm/auth";
 import { publishSmmEvent } from "@/lib/smm/event-bus";
+import { resolveMediaAssetPublicUrl } from "@/lib/smm/media-storage";
 import {
   SMM_PLATFORMS,
   type SmmPlatform,
@@ -74,7 +75,7 @@ function normalizePlatform(value: string): SmmPlatform {
     : "youtube_shorts";
 }
 
-function serializePost(row: {
+async function serializePost(row: {
   id: string;
   tenantId: string;
   campaignId: string | null;
@@ -128,6 +129,9 @@ function serializePost(row: {
   const platform = normalizePlatform(row.platform);
   const hashtags = safeJsonParse<string[]>(row.hashtagsJson, []);
   const hashtagValidation = validatePlatformHashtags(platform, hashtags);
+  const resolvedMediaPublicUrl = row.mediaAsset
+    ? await resolveMediaAssetPublicUrl(row.mediaAsset)
+    : null;
 
   return {
     id: row.id,
@@ -147,7 +151,7 @@ function serializePost(row: {
                 source: row.mediaAsset.source,
                 storageProvider: row.mediaAsset.storageProvider,
                 storageKey: row.mediaAsset.storageKey,
-                publicUrl: row.mediaAsset.publicUrl,
+                publicUrl: resolvedMediaPublicUrl ?? row.mediaAsset.publicUrl,
                 fileName: row.mediaAsset.fileName,
                 mimeType: row.mediaAsset.mimeType,
                 fileSizeBytes: row.mediaAsset.fileSizeBytes,
@@ -303,37 +307,49 @@ export async function GET(request: NextRequest) {
     ];
   }
 
-  const { rows, total } = await withTenantRls(auth.tenantId, async (tx) => {
-    const [items, count] = await Promise.all([
-      tx.scheduledPost.findMany({
-        where: pageWhere,
-        orderBy: sortAsc
-          ? [{ scheduledFor: "asc" }, { id: "asc" }]
-          : [{ scheduledFor: "desc" }, { id: "desc" }],
-        take: limit + 1,
-        include: postInclude,
-      }),
-      tx.scheduledPost.count({ where: baseWhere }),
-    ]);
-    return { rows: items, total: count };
-  });
+  try {
+    const { rows, total } = await withTenantRls(auth.tenantId, async (tx) => {
+      const [items, count] = await Promise.all([
+        tx.scheduledPost.findMany({
+          where: pageWhere,
+          orderBy: sortAsc
+            ? [{ scheduledFor: "asc" }, { id: "asc" }]
+            : [{ scheduledFor: "desc" }, { id: "desc" }],
+          take: limit + 1,
+          include: postInclude,
+        }),
+        tx.scheduledPost.count({ where: baseWhere }),
+      ]);
+      return { rows: items, total: count };
+    });
 
-  const hasMore = rows.length > limit;
-  const pageItems = hasMore ? rows.slice(0, limit) : rows;
-  const lastItem = pageItems[pageItems.length - 1];
-  const nextCursor =
-    hasMore && lastItem
-      ? encodeCursor({ id: lastItem.id, ts: lastItem.scheduledFor.getTime() })
-      : null;
+    const hasMore = rows.length > limit;
+    const pageItems = hasMore ? rows.slice(0, limit) : rows;
+    const lastItem = pageItems[pageItems.length - 1];
+    const nextCursor =
+      hasMore && lastItem
+        ? encodeCursor({ id: lastItem.id, ts: lastItem.scheduledFor.getTime() })
+        : null;
 
-  return NextResponse.json(
-    {
-      posts: pageItems.map(serializePost),
-      nextCursor,
-      total,
-    },
-    { headers: { "X-Tenant-ID": auth.tenantId } }
-  );
+    const posts = await Promise.all(pageItems.map(serializePost));
+
+    return NextResponse.json(
+      {
+        posts,
+        nextCursor,
+        total,
+      },
+      { headers: { "X-Tenant-ID": auth.tenantId } }
+    );
+  } catch {
+    return problemJson({
+      status: 500,
+      code: "ERR-5000",
+      title: "Scheduled Posts List Failed",
+      detail: "Unable to list scheduled posts right now.",
+      instance: INSTANCE,
+    });
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -455,7 +471,7 @@ export async function POST(request: NextRequest) {
           return post;
         });
 
-        const serialized = serializePost(created);
+        const serialized = await serializePost(created);
         return {
           status: 201,
           body: {

@@ -4,6 +4,7 @@ import { withTenantRls } from "@/lib/prisma";
 import { problemJson, safeJsonParse } from "@/lib/smm/api-helpers";
 import { requireWorkspaceAuth } from "@/lib/smm/auth";
 import { publishSmmEvent } from "@/lib/smm/event-bus";
+import { resolveMediaAssetPublicUrl } from "@/lib/smm/media-storage";
 import {
   SMM_PLATFORMS,
   type SmmPlatform,
@@ -90,7 +91,7 @@ function buildPublishKit(params: {
   };
 }
 
-function serializePost(row: {
+async function serializePost(row: {
   id: string;
   tenantId: string;
   campaignId: string | null;
@@ -151,6 +152,9 @@ function serializePost(row: {
     cta: row.cta,
     utmCampaign: row.campaign?.utmCampaign ?? null,
   });
+  const resolvedMediaPublicUrl = row.mediaAsset
+    ? await resolveMediaAssetPublicUrl(row.mediaAsset)
+    : null;
 
   return {
     post: {
@@ -171,7 +175,7 @@ function serializePost(row: {
                   source: row.mediaAsset.source,
                   storageProvider: row.mediaAsset.storageProvider,
                   storageKey: row.mediaAsset.storageKey,
-                  publicUrl: row.mediaAsset.publicUrl,
+                  publicUrl: resolvedMediaPublicUrl ?? row.mediaAsset.publicUrl,
                   fileName: row.mediaAsset.fileName,
                   mimeType: row.mediaAsset.mimeType,
                   fileSizeBytes: row.mediaAsset.fileSizeBytes,
@@ -223,26 +227,36 @@ export async function GET(
   const auth = await requireWorkspaceAuth(request, { instance });
   if (!auth.ok) return auth.response;
 
-  const row = await withTenantRls(auth.tenantId, (tx) =>
-    tx.scheduledPost.findFirst({
-      where: { id, tenantId: auth.tenantId },
-      include: postInclude,
-    })
-  );
+  try {
+    const row = await withTenantRls(auth.tenantId, (tx) =>
+      tx.scheduledPost.findFirst({
+        where: { id, tenantId: auth.tenantId },
+        include: postInclude,
+      })
+    );
 
-  if (!row) {
+    if (!row) {
+      return problemJson({
+        status: 404,
+        code: "ERR-4040",
+        title: "Scheduled Post Not Found",
+        detail: "The specified scheduled post does not exist in this workspace.",
+        instance,
+      });
+    }
+
+    return NextResponse.json(await serializePost(row), {
+      headers: { "X-Tenant-ID": auth.tenantId },
+    });
+  } catch {
     return problemJson({
-      status: 404,
-      code: "ERR-4040",
-      title: "Scheduled Post Not Found",
-      detail: "The specified scheduled post does not exist in this workspace.",
+      status: 500,
+      code: "ERR-5000",
+      title: "Scheduled Post Fetch Failed",
+      detail: "Unable to load the scheduled post right now.",
       instance,
     });
   }
-
-  return NextResponse.json(serializePost(row), {
-    headers: { "X-Tenant-ID": auth.tenantId },
-  });
 }
 
 export async function PATCH(
@@ -395,7 +409,7 @@ export async function PATCH(
     });
   }
 
-  return NextResponse.json(serializePost(outcome.post), {
+  return NextResponse.json(await serializePost(outcome.post), {
     headers: { "X-Tenant-ID": auth.tenantId },
   });
 }

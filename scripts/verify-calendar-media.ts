@@ -26,7 +26,10 @@ import {
   DELETE as deleteCampaign,
 } from "@/app/api/v1/campaigns/[id]/route";
 import { POST as presignMedia } from "@/app/api/v1/media/presign/route";
-import { POST as attachMedia } from "@/app/api/v1/media/attach/route";
+import {
+  GET as listMediaAssets,
+  POST as attachMedia,
+} from "@/app/api/v1/media/attach/route";
 import {
   GET as getLocalMedia,
   PUT as putLocalMedia,
@@ -59,6 +62,7 @@ async function main() {
   const originalR2AccessKey = process.env.R2_ACCESS_KEY_ID;
   const originalR2SecretKey = process.env.R2_SECRET_ACCESS_KEY;
   const originalR2Bucket = process.env.R2_BUCKET_NAME;
+  const originalR2PublicBaseUrl = process.env.R2_PUBLIC_BASE_URL;
 
   try {
     // -------------------------------------------------------------------------
@@ -79,6 +83,17 @@ async function main() {
       "https://172.31.255.254/clip.mp4",
       "https://[::1]/clip.mp4",
       "https://[::ffff:127.0.0.1]/clip.mp4",
+      "https://[::127.0.0.1]/clip.mp4",
+      "https://[::169.254.169.254]/latest",
+      "https://[::ffff:0:127.0.0.1]/clip.mp4",
+      "https://[64:ff9b::169.254.169.254]/latest",
+      "https://[64:ff9b:1::127.0.0.1]/clip.mp4",
+      "https://[100::1]/clip.mp4",
+      "https://[2001:db8::1]/clip.mp4",
+      "https://[fc00::1]/clip.mp4",
+      "https://[fe80::1]/clip.mp4",
+      "https://[fec0::1]/clip.mp4",
+      "https://[ff02::1]/clip.mp4",
     ];
 
     for (const badUrl of rejectedUrls) {
@@ -348,8 +363,23 @@ async function main() {
     assert.equal(patchCampRes.status, 200);
     const patchedCamp = await patchCampRes.json();
     assert.equal(patchedCamp.campaign.status, "paused");
+
+    // Malformed out-of-range cursor must safely fall back to 200 (never Invalid Date 500)
+    const malformedCursor = "eyJpZCI6IngiLCJ0cyI6OWUxNX0";
+    const badCursorCampRes = await listCampaigns(
+      new NextRequest(
+        `http://localhost:3005/api/v1/campaigns?cursor=${malformedCursor}`,
+        { headers: { Authorization: `Bearer ${viewerToken}` } }
+      )
+    );
+    assert.equal(
+      badCursorCampRes.status,
+      200,
+      "Expected GET /api/v1/campaigns to return 200 on out-of-range cursor"
+    );
+
     console.log(
-      "  [PASS] Check 6/9: Campaigns API generates deterministic utmCampaign, attribution links, and enforces RBAC"
+      "  [PASS] Check 6/9: Campaigns API generates deterministic utmCampaign, attribution links, enforces RBAC, and guards malformed cursors"
     );
 
     // -------------------------------------------------------------------------
@@ -676,7 +706,28 @@ async function main() {
     assert.equal(directCdnBody.mediaAsset.aspectRatio, "9:16");
     assert.equal(directCdnBody.specWarnings.length, 0);
 
-    // Attach local_dev uploaded asset -> increments Workspace.storageUsedBytes
+    // Reject local_dev attach when file does not exist on disk (404 ERR-4040)
+    const missingLocalRes = await attachMedia(
+      new NextRequest("http://localhost:3005/api/v1/media/attach", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${marketerToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          storageProvider: "local_dev",
+          storageKey: `${workspaceId}__missing-upload-${suffix}.mp4`,
+          fileName: "missing.mp4",
+          mimeType: "video/mp4",
+          fileSizeBytes: 512,
+        }),
+      })
+    );
+    assert.equal(missingLocalRes.status, 404);
+    const missingLocalBody = await missingLocalRes.json();
+    assert.equal(missingLocalBody.code, "ERR-4040");
+
+    // Attach local_dev uploaded asset -> charges actual fs.stat().size (not spoofed client fileSizeBytes)
     const beforeAttachWs = await prisma.workspace.findUniqueOrThrow({
       where: { id: workspaceId },
       select: { storageUsedBytes: true },
@@ -705,6 +756,10 @@ async function main() {
     const localAttachBody = await localAttachRes.json();
     createdMediaAssetIds.push(localAttachBody.mediaAsset.id);
     assert.equal(localAttachBody.mediaAsset.specCheckMode, "automated");
+    assert.equal(
+      localAttachBody.mediaAsset.fileSizeBytes,
+      dummyVideoBytes.byteLength
+    );
 
     const afterAttachWs = await prisma.workspace.findUniqueOrThrow({
       where: { id: workspaceId },
@@ -712,10 +767,199 @@ async function main() {
     });
     assert.equal(
       afterAttachWs.storageUsedBytes,
-      beforeAttachWs.storageUsedBytes + 2048
+      beforeAttachWs.storageUsedBytes + dummyVideoBytes.byteLength
     );
+
+    // Cloudflare R2 attach: require positive fileSizeBytes, reject/ignore spoofed publicUrl, resolve fresh presigned GET on reads
+    process.env.R2_ACCOUNT_ID = "demoaccount123";
+    process.env.R2_ACCESS_KEY_ID = "AKIA_DEMO_R2_KEY";
+    process.env.R2_SECRET_ACCESS_KEY = "demo-r2-secret-access-key-value";
+    process.env.R2_BUCKET_NAME = "msbp-smm-media";
+    delete process.env.R2_PUBLIC_BASE_URL;
+
+    const r2MissingSizeRes = await attachMedia(
+      new NextRequest("http://localhost:3005/api/v1/media/attach", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${marketerToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          storageProvider: "cloudflare_r2",
+          storageKey: r2Presign.storageKey,
+          fileName: "r2-vertical-reel.mp4",
+          mimeType: "video/mp4",
+        }),
+      })
+    );
+    assert.equal(r2MissingSizeRes.status, 400);
+    const r2MissingSizeBody = await r2MissingSizeRes.json();
+    assert.equal(r2MissingSizeBody.code, "ERR-4001");
+
+    const beforeR2AttachWs = await prisma.workspace.findUniqueOrThrow({
+      where: { id: workspaceId },
+      select: { storageUsedBytes: true },
+    });
+    const r2AttachRes = await attachMedia(
+      new NextRequest("http://localhost:3005/api/v1/media/attach", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${marketerToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          storageProvider: "cloudflare_r2",
+          storageKey: r2Presign.storageKey,
+          publicUrl: "https://evil.example.com/spoofed.mp4",
+          fileName: "r2-vertical-reel.mp4",
+          mimeType: "video/mp4",
+          fileSizeBytes: 4096,
+          width: 1080,
+          height: 1920,
+          durationSec: 30,
+        }),
+      })
+    );
+    assert.equal(r2AttachRes.status, 201);
+    const r2AttachBody = await r2AttachRes.json();
+    createdMediaAssetIds.push(r2AttachBody.mediaAsset.id);
+    assert.ok(
+      !r2AttachBody.mediaAsset.publicUrl.includes("evil.example.com"),
+      "Expected spoofed client publicUrl to be ignored/rejected for cloudflare_r2"
+    );
+    assert.ok(
+      r2AttachBody.mediaAsset.publicUrl.includes(
+        "demoaccount123.r2.cloudflarestorage.com"
+      ) && r2AttachBody.mediaAsset.publicUrl.includes("X-Amz-Signature="),
+      "Expected fresh presigned GET URL in POST /api/v1/media/attach response for private R2 bucket"
+    );
+
+    const afterR2AttachWs = await prisma.workspace.findUniqueOrThrow({
+      where: { id: workspaceId },
+      select: { storageUsedBytes: true },
+    });
+    assert.equal(
+      afterR2AttachWs.storageUsedBytes,
+      beforeR2AttachWs.storageUsedBytes + 4096
+    );
+
+    // Verify DB stores canonical private sentinel (not stale presigned URL and not spoofed URL)
+    const persistedR2Asset = await withTenantRls(workspaceId, (tx) =>
+      tx.mediaAsset.findUniqueOrThrow({
+        where: { id: r2AttachBody.mediaAsset.id },
+      })
+    );
+    assert.equal(
+      persistedR2Asset.publicUrl,
+      `r2://${r2Presign.storageKey}`
+    );
+
+    // Verify GET /api/v1/media/attach resolves fresh presigned GET URL & guards malformed cursor
+    const listMediaRes = await listMediaAssets(
+      new NextRequest(
+        `http://localhost:3005/api/v1/media/attach?cursor=${malformedCursor}&storageProvider=cloudflare_r2`,
+        { headers: { Authorization: `Bearer ${viewerToken}` } }
+      )
+    );
+    assert.equal(listMediaRes.status, 200);
+    const listMediaBody = await listMediaRes.json();
+    const listedR2 = listMediaBody.mediaAssets.find(
+      (a: { id: string }) => a.id === r2AttachBody.mediaAsset.id
+    );
+    assert.ok(listedR2, "Expected R2 asset in GET /api/v1/media/attach");
+    assert.ok(
+      listedR2.publicUrl.includes("demoaccount123.r2.cloudflarestorage.com") &&
+        listedR2.publicUrl.includes("X-Amz-Signature=") &&
+        !listedR2.publicUrl.startsWith("r2://"),
+      "Expected GET /api/v1/media/attach to resolve fresh presigned GET URL for private R2 asset"
+    );
+
+    // Link R2 asset temporarily to post and verify GET /api/v1/posts and GET /api/v1/posts/[id] resolve fresh presigned GET URL
+    const linkR2PostRes = await patchPost(
+      new NextRequest(`http://localhost:3005/api/v1/posts/${postId}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${marketerToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ mediaAssetId: r2AttachBody.mediaAsset.id }),
+      }),
+      { params: Promise.resolve({ id: postId }) }
+    );
+    assert.equal(linkR2PostRes.status, 200);
+
+    const listPostsR2Res = await listPosts(
+      new NextRequest(
+        `http://localhost:3005/api/v1/posts?campaignId=${campBody.campaign.id}&cursor=${malformedCursor}`,
+        { headers: { Authorization: `Bearer ${viewerToken}` } }
+      )
+    );
+    assert.equal(listPostsR2Res.status, 200);
+    const listPostsR2Body = await listPostsR2Res.json();
+    const r2LinkedPost = listPostsR2Body.posts.find(
+      (p: { id: string }) => p.id === postId
+    );
+    assert.ok(r2LinkedPost?.mediaAsset);
+    assert.ok(
+      r2LinkedPost.mediaAsset.publicUrl.includes("X-Amz-Signature=") &&
+        !r2LinkedPost.mediaAsset.publicUrl.startsWith("r2://"),
+      "Expected GET /api/v1/posts to resolve fresh presigned GET URL for private R2 asset"
+    );
+
+    const getPostR2Res = await getPostById(
+      new NextRequest(`http://localhost:3005/api/v1/posts/${postId}`, {
+        headers: { Authorization: `Bearer ${viewerToken}` },
+      }),
+      { params: Promise.resolve({ id: postId }) }
+    );
+    assert.equal(getPostR2Res.status, 200);
+    const getPostR2Body = await getPostR2Res.json();
+    assert.ok(
+      getPostR2Body.post.mediaAsset.publicUrl.includes("X-Amz-Signature=") &&
+        !getPostR2Body.post.mediaAsset.publicUrl.startsWith("r2://"),
+      "Expected GET /api/v1/posts/[id] to resolve fresh presigned GET URL for private R2 asset"
+    );
+
+    // When R2_PUBLIC_BASE_URL is configured, reads derive URL from R2_PUBLIC_BASE_URL + storageKey
+    process.env.R2_PUBLIC_BASE_URL = "https://media.msbp-test.example";
+    const listMediaPublicBaseRes = await listMediaAssets(
+      new NextRequest(
+        "http://localhost:3005/api/v1/media/attach?storageProvider=cloudflare_r2",
+        { headers: { Authorization: `Bearer ${viewerToken}` } }
+      )
+    );
+    assert.equal(listMediaPublicBaseRes.status, 200);
+    const listMediaPublicBaseBody = await listMediaPublicBaseRes.json();
+    const listedPublicR2 = listMediaPublicBaseBody.mediaAssets.find(
+      (a: { id: string }) => a.id === r2AttachBody.mediaAsset.id
+    );
+    assert.equal(
+      listedPublicR2?.publicUrl,
+      `https://media.msbp-test.example/${r2Presign.storageKey}`
+    );
+
+    delete process.env.R2_ACCOUNT_ID;
+    delete process.env.R2_ACCESS_KEY_ID;
+    delete process.env.R2_SECRET_ACCESS_KEY;
+    delete process.env.R2_BUCKET_NAME;
+    delete process.env.R2_PUBLIC_BASE_URL;
+
+    // Re-link local_dev mediaAsset to post for Check 9 assertions
+    const relinkLocalRes = await patchPost(
+      new NextRequest(`http://localhost:3005/api/v1/posts/${postId}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${marketerToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ mediaAssetId: localAttachBody.mediaAsset.id }),
+      }),
+      { params: Promise.resolve({ id: postId }) }
+    );
+    assert.equal(relinkLocalRes.status, 200);
+
     console.log(
-      "  [PASS] Check 8/9: /api/v1/media/attach classifies viewer/direct/upload modes, links ScheduledPost, and updates storageUsedBytes"
+      "  [PASS] Check 8/9: /api/v1/media/attach verifies local_dev stat/quota, enforces R2 size & server-derived URLs, and resolves fresh presigned GET URLs on read"
     );
 
     // -------------------------------------------------------------------------
@@ -861,6 +1105,8 @@ async function main() {
     else process.env.R2_SECRET_ACCESS_KEY = originalR2SecretKey;
     if (originalR2Bucket === undefined) delete process.env.R2_BUCKET_NAME;
     else process.env.R2_BUCKET_NAME = originalR2Bucket;
+    if (originalR2PublicBaseUrl === undefined) delete process.env.R2_PUBLIC_BASE_URL;
+    else process.env.R2_PUBLIC_BASE_URL = originalR2PublicBaseUrl;
 
     const localDir = getLocalMediaDirectory();
     for (const key of createdLocalKeys) {

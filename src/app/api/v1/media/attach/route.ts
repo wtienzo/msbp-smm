@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
@@ -13,9 +14,12 @@ import { requireWorkspaceAuth } from "@/lib/smm/auth";
 import {
   ALLOWED_MEDIA_MIME_TYPES,
   assertLocalKeyBelongsToTenant,
-  createPresignedDownloadUrl,
+  deriveR2StoredPublicUrl,
   isLocalDevMediaAllowed,
   MediaQuotaExceededError,
+  MediaStorageUnavailableError,
+  resolveMediaAssetPublicUrl,
+  resolveSafeLocalFilePath,
   sanitizeLocalStorageKey,
 } from "@/lib/smm/media-storage";
 import { SMM_PLATFORMS, type SmmPlatform } from "@/lib/smm/post-studio";
@@ -85,7 +89,7 @@ class AttachMediaDomainError extends Error {
   }
 }
 
-function serializeMediaAsset(asset: {
+async function serializeMediaAsset(asset: {
   id: string;
   tenantId: string;
   source: string;
@@ -105,13 +109,15 @@ function serializeMediaAsset(asset: {
   externalJobStatus: string | null;
   createdAt: Date;
 }) {
+  const publicUrl = await resolveMediaAssetPublicUrl(asset);
+
   return {
     id: asset.id,
     tenantId: asset.tenantId,
     source: asset.source,
     storageProvider: asset.storageProvider,
     storageKey: asset.storageKey,
-    publicUrl: asset.publicUrl,
+    publicUrl,
     fileName: asset.fileName,
     mimeType: asset.mimeType,
     fileSizeBytes: asset.fileSizeBytes,
@@ -166,34 +172,46 @@ export async function GET(request: NextRequest) {
       }
     : baseWhere;
 
-  const { rows, total } = await withTenantRls(auth.tenantId, async (tx) => {
-    const [items, count] = await Promise.all([
-      tx.mediaAsset.findMany({
-        where: pageWhere,
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        take: limit + 1,
-      }),
-      tx.mediaAsset.count({ where: baseWhere }),
-    ]);
-    return { rows: items, total: count };
-  });
+  try {
+    const { rows, total } = await withTenantRls(auth.tenantId, async (tx) => {
+      const [items, count] = await Promise.all([
+        tx.mediaAsset.findMany({
+          where: pageWhere,
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: limit + 1,
+        }),
+        tx.mediaAsset.count({ where: baseWhere }),
+      ]);
+      return { rows: items, total: count };
+    });
 
-  const hasMore = rows.length > limit;
-  const pageItems = hasMore ? rows.slice(0, limit) : rows;
-  const lastItem = pageItems[pageItems.length - 1];
-  const nextCursor =
-    hasMore && lastItem
-      ? encodeCursor({ id: lastItem.id, ts: lastItem.createdAt.getTime() })
-      : null;
+    const hasMore = rows.length > limit;
+    const pageItems = hasMore ? rows.slice(0, limit) : rows;
+    const lastItem = pageItems[pageItems.length - 1];
+    const nextCursor =
+      hasMore && lastItem
+        ? encodeCursor({ id: lastItem.id, ts: lastItem.createdAt.getTime() })
+        : null;
 
-  return NextResponse.json(
-    {
-      mediaAssets: pageItems.map(serializeMediaAsset),
-      nextCursor,
-      total,
-    },
-    { headers: { "X-Tenant-ID": auth.tenantId } }
-  );
+    const mediaAssets = await Promise.all(pageItems.map(serializeMediaAsset));
+
+    return NextResponse.json(
+      {
+        mediaAssets,
+        nextCursor,
+        total,
+      },
+      { headers: { "X-Tenant-ID": auth.tenantId } }
+    );
+  } catch {
+    return problemJson({
+      status: 500,
+      code: "ERR-5000",
+      title: "Media List Failed",
+      detail: "Unable to list workspace media assets right now.",
+      instance: INSTANCE,
+    });
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -223,6 +241,7 @@ export async function POST(request: NextRequest) {
   let resolvedSource: "external_url" | "manual_upload" = "external_url";
   let resolvedPublicUrl = "";
   let resolvedStorageKey = "";
+  let resolvedFileSizeBytes: number | null = data.fileSizeBytes ?? null;
   let isViewerPage = false;
   let providerHint = "external_https";
   let specCheckMode: "automated" | "manual_confirmed" | "unverified" =
@@ -257,6 +276,7 @@ export async function POST(request: NextRequest) {
     resolvedSource = "external_url";
     resolvedPublicUrl = urlCheck.normalizedUrl;
     resolvedStorageKey = "";
+    resolvedFileSizeBytes = data.fileSizeBytes ?? null;
     isViewerPage = urlCheck.isViewerPage;
     providerHint = urlCheck.providerHint;
     specCheckMode = isViewerPage
@@ -293,9 +313,88 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    const localFilePath = resolveSafeLocalFilePath(safeKey);
+    if (!localFilePath) {
+      return problemJson({
+        status: 400,
+        code: "ERR-4001",
+        title: "Invalid Local Media Path",
+        detail: "Storage key resolved outside the local media directory.",
+        instance: INSTANCE,
+        validationErrors: [
+          { field: "storageKey", reason: "Invalid local media path" },
+        ],
+      });
+    }
+
+    let actualFileSizeBytes: number;
+    try {
+      const fileStat = await fs.stat(localFilePath);
+      if (!fileStat.isFile()) {
+        return problemJson({
+          status: 404,
+          code: "ERR-4040",
+          title: "Uploaded Local Media Not Found",
+          detail:
+            "The referenced local media file does not exist on disk. Upload the file before attaching it.",
+          instance: INSTANCE,
+        });
+      }
+      actualFileSizeBytes = fileStat.size;
+    } catch (error) {
+      const err = error as NodeJS.ErrnoException;
+      if (err.code === "ENOENT") {
+        return problemJson({
+          status: 404,
+          code: "ERR-4040",
+          title: "Uploaded Local Media Not Found",
+          detail:
+            "The referenced local media file does not exist on disk. Upload the file before attaching it.",
+          instance: INSTANCE,
+        });
+      }
+      return problemJson({
+        status: 500,
+        code: "ERR-5000",
+        title: "Local Media Verification Failed",
+        detail: "Unable to verify the uploaded local media file right now.",
+        instance: INSTANCE,
+      });
+    }
+
+    if (actualFileSizeBytes <= 0) {
+      return problemJson({
+        status: 400,
+        code: "ERR-4001",
+        title: "Empty Local Media File",
+        detail: "Uploaded local media file must be greater than 0 bytes.",
+        instance: INSTANCE,
+        validationErrors: [
+          { field: "storageKey", reason: "Uploaded file is empty" },
+        ],
+      });
+    }
+
+    if (actualFileSizeBytes > MAX_VIDEO_FILE_SIZE_BYTES) {
+      return problemJson({
+        status: 400,
+        code: "ERR-4001",
+        title: "Uploaded Media Exceeds Maximum Size",
+        detail: `Uploaded file size (${actualFileSizeBytes} bytes) exceeds the 100 MB (${MAX_VIDEO_FILE_SIZE_BYTES} bytes) ceiling.`,
+        instance: INSTANCE,
+        validationErrors: [
+          {
+            field: "fileSizeBytes",
+            reason: `File exceeds ${MAX_VIDEO_FILE_SIZE_BYTES} bytes`,
+          },
+        ],
+      });
+    }
+
     resolvedSource = "manual_upload";
     resolvedStorageKey = safeKey;
     resolvedPublicUrl = `/api/v1/media/local/${safeKey}`;
+    resolvedFileSizeBytes = actualFileSizeBytes;
     isViewerPage = false;
     providerHint = "local_dev";
     specCheckMode = data.manualSpecConfirmed ? "manual_confirmed" : "automated";
@@ -306,7 +405,9 @@ export async function POST(request: NextRequest) {
       !key ||
       key.includes("..") ||
       key.includes("\\") ||
-      !key.startsWith(`${auth.tenantId}/`)
+      key.includes("\0") ||
+      !key.startsWith(`${auth.tenantId}/`) ||
+      key.length <= auth.tenantId.length + 1
     ) {
       return problemJson({
         status: 400,
@@ -321,38 +422,55 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    let r2PublicUrl = "";
-    if (data.publicUrl) {
-      const urlCheck = validateExternalMediaUrl(data.publicUrl);
-      if (!urlCheck.ok) {
+    if (
+      typeof data.fileSizeBytes !== "number" ||
+      !Number.isInteger(data.fileSizeBytes) ||
+      data.fileSizeBytes <= 0 ||
+      data.fileSizeBytes > MAX_VIDEO_FILE_SIZE_BYTES
+    ) {
+      return problemJson({
+        status: 400,
+        code: "ERR-4001",
+        title: "Missing or Invalid R2 File Size",
+        detail: `Provide a positive integer fileSizeBytes (<= ${MAX_VIDEO_FILE_SIZE_BYTES} bytes) when attaching a Cloudflare R2 asset.`,
+        instance: INSTANCE,
+        validationErrors: [
+          {
+            field: "fileSizeBytes",
+            reason: `fileSizeBytes must be a positive integer <= ${MAX_VIDEO_FILE_SIZE_BYTES}`,
+          },
+        ],
+      });
+    }
+
+    // Always derive R2 URL server-side (ignoring client-supplied publicUrl) to prevent spoofing and stale presigned URLs
+    let r2StoredPublicUrl = "";
+    try {
+      r2StoredPublicUrl = deriveR2StoredPublicUrl(key);
+    } catch (error) {
+      if (error instanceof MediaStorageUnavailableError) {
         return problemJson({
-          status: 400,
-          code: "ERR-4001",
-          title: "Invalid R2 Public URL",
-          detail: urlCheck.reason,
-          instance: INSTANCE,
-          validationErrors: [{ field: "publicUrl", reason: urlCheck.reason }],
-        });
-      }
-      r2PublicUrl = urlCheck.normalizedUrl;
-    } else {
-      try {
-        r2PublicUrl = await createPresignedDownloadUrl(key, 3600);
-      } catch {
-        return problemJson({
-          status: 400,
-          code: "ERR-4001",
-          title: "Missing R2 Public URL",
+          status: 503,
+          code: "ERR-5030",
+          title: "Cloudflare R2 Not Configured",
           detail:
-            "Provide publicUrl or configure Cloudflare R2 credentials before attaching an R2 asset.",
+            "Cloudflare R2 credentials must be configured before attaching a cloudflare_r2 asset.",
           instance: INSTANCE,
         });
       }
+      return problemJson({
+        status: 500,
+        code: "ERR-5000",
+        title: "R2 Media Resolution Failed",
+        detail: "Unable to resolve the Cloudflare R2 asset URL right now.",
+        instance: INSTANCE,
+      });
     }
 
     resolvedSource = "manual_upload";
     resolvedStorageKey = key;
-    resolvedPublicUrl = r2PublicUrl;
+    resolvedPublicUrl = r2StoredPublicUrl;
+    resolvedFileSizeBytes = data.fileSizeBytes;
     isViewerPage = false;
     providerHint = "cloudflare_r2";
     specCheckMode = data.manualSpecConfirmed ? "manual_confirmed" : "automated";
@@ -395,8 +513,8 @@ export async function POST(request: NextRequest) {
           }
 
           const bytesToCharge =
-            data.storageProvider !== "external_url" && data.fileSizeBytes
-              ? data.fileSizeBytes
+            data.storageProvider !== "external_url" && resolvedFileSizeBytes
+              ? resolvedFileSizeBytes
               : 0;
 
           if (bytesToCharge > 0) {
@@ -443,7 +561,7 @@ export async function POST(request: NextRequest) {
             width: data.width ?? null,
             height: data.height ?? null,
             durationSec: data.durationSec ?? null,
-            fileSizeBytes: data.fileSizeBytes ?? null,
+            fileSizeBytes: resolvedFileSizeBytes,
           });
 
           const mediaAsset = await tx.mediaAsset.create({
@@ -455,7 +573,7 @@ export async function POST(request: NextRequest) {
               publicUrl: resolvedPublicUrl,
               fileName: resolvedFileName,
               mimeType: data.mimeType,
-              fileSizeBytes: data.fileSizeBytes ?? null,
+              fileSizeBytes: resolvedFileSizeBytes,
               durationSec: data.durationSec ?? null,
               width: data.width ?? null,
               height: data.height ?? null,
@@ -485,7 +603,7 @@ export async function POST(request: NextRequest) {
         return {
           status: 201,
           body: {
-            mediaAsset: serializeMediaAsset(result.mediaAsset),
+            mediaAsset: await serializeMediaAsset(result.mediaAsset),
             isViewerPage,
             providerHint,
             specWarnings: result.specWarnings,

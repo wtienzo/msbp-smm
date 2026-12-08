@@ -148,12 +148,25 @@ function buildR2Client(cfg: R2Config): S3Client {
   });
 }
 
+export const R2_PRIVATE_URL_PREFIX = "r2://";
+
 export function isLocalDevMediaAllowed(): boolean {
   return process.env.NODE_ENV !== "production";
 }
 
 export function getLocalMediaDirectory(): string {
   return path.resolve(process.cwd(), ".local-uploads");
+}
+
+export function resolveSafeLocalFilePath(safeKey: string): string | null {
+  const validated = sanitizeLocalStorageKey(safeKey);
+  if (!validated) return null;
+  const baseDir = getLocalMediaDirectory();
+  const resolved = path.resolve(baseDir, validated);
+  if (!resolved.startsWith(`${baseDir}${path.sep}`)) {
+    return null;
+  }
+  return resolved;
 }
 
 /**
@@ -235,9 +248,9 @@ function sanitizeBaseName(fileName: string): string {
 }
 
 /**
- * Generates a presigned GET URL for an R2 object key.
+ * Generates a fresh presigned GET URL for an R2 object key.
  */
-export async function createPresignedDownloadUrl(
+export async function createPresignedGetUrl(
   storageKey: string,
   expiresInSeconds = 3600
 ): Promise<string> {
@@ -253,6 +266,58 @@ export async function createPresignedDownloadUrl(
     Key: storageKey,
   });
   return getSignedUrl(client, command, { expiresIn: expiresInSeconds });
+}
+
+export const createPresignedDownloadUrl = createPresignedGetUrl;
+
+/**
+ * Derives the canonical persisted publicUrl for a Cloudflare R2 storage key.
+ * Uses R2_PUBLIC_BASE_URL when configured; otherwise stores a canonical private
+ * sentinel (`r2://<storageKey>`) so expiring presigned GET URLs are never persisted in DB.
+ */
+export function deriveR2StoredPublicUrl(storageKey: string): string {
+  const r2 = getR2Config();
+  if (!r2) {
+    throw new MediaStorageUnavailableError(
+      "Cloudflare R2 is not configured."
+    );
+  }
+  if (r2.publicBaseUrl) {
+    const validatedBase = validateExternalMediaUrl(r2.publicBaseUrl);
+    if (validatedBase.ok) {
+      return `${r2.publicBaseUrl.replace(/\/+$/, "")}/${storageKey}`;
+    }
+  }
+  return `${R2_PRIVATE_URL_PREFIX}${storageKey}`;
+}
+
+/**
+ * Resolves the playback/download URL for a persisted MediaAsset on read.
+ * For private Cloudflare R2 assets (no R2_PUBLIC_BASE_URL), generates a fresh
+ * presigned GET URL on demand instead of returning a stale DB URL.
+ */
+export async function resolveMediaAssetPublicUrl(asset: {
+  storageProvider: string;
+  storageKey: string;
+  publicUrl: string;
+}): Promise<string> {
+  if (asset.storageProvider !== "cloudflare_r2" || !asset.storageKey) {
+    return asset.publicUrl;
+  }
+
+  const r2 = getR2Config();
+  if (!r2) {
+    return asset.publicUrl;
+  }
+
+  if (r2.publicBaseUrl) {
+    const validatedBase = validateExternalMediaUrl(r2.publicBaseUrl);
+    if (validatedBase.ok) {
+      return `${r2.publicBaseUrl.replace(/\/+$/, "")}/${asset.storageKey}`;
+    }
+  }
+
+  return createPresignedGetUrl(asset.storageKey, 3600);
 }
 
 /**
@@ -338,17 +403,11 @@ export async function createPresignedUpload(
       expiresIn: expiresInSeconds,
     });
 
-    let publicUrl: string;
-    if (r2.publicBaseUrl) {
-      const validatedBase = validateExternalMediaUrl(r2.publicBaseUrl);
-      if (validatedBase.ok) {
-        publicUrl = `${r2.publicBaseUrl.replace(/\/+$/, "")}/${storageKey}`;
-      } else {
-        publicUrl = await createPresignedDownloadUrl(storageKey, 3600);
-      }
-    } else {
-      publicUrl = await createPresignedDownloadUrl(storageKey, 3600);
-    }
+    const publicUrl = await resolveMediaAssetPublicUrl({
+      storageProvider: "cloudflare_r2",
+      storageKey,
+      publicUrl: deriveR2StoredPublicUrl(storageKey),
+    });
 
     return {
       provider: "cloudflare_r2",

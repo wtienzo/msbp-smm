@@ -200,6 +200,8 @@ export function encodeCursor(payload: { id: string; ts: number }): string {
   return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
 }
 
+const MAX_VALID_DATE_EPOCH_MS = 8.64e15;
+
 export function decodeCursor(
   cursor: string | null
 ): { id: string; ts: number } | null {
@@ -207,7 +209,13 @@ export function decodeCursor(
   try {
     const raw = Buffer.from(cursor, "base64url").toString("utf8");
     const parsed = JSON.parse(raw) as { id?: unknown; ts?: unknown };
-    if (typeof parsed.id === "string" && typeof parsed.ts === "number") {
+    if (
+      typeof parsed.id === "string" &&
+      parsed.id.length > 0 &&
+      typeof parsed.ts === "number" &&
+      Number.isFinite(parsed.ts) &&
+      Math.abs(parsed.ts) <= MAX_VALID_DATE_EPOCH_MS
+    ) {
       return { id: parsed.id, ts: parsed.ts };
     }
     return null;

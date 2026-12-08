@@ -8,6 +8,7 @@ import {
 } from "@/lib/smm/api-helpers";
 import { requireWorkspaceAuth } from "@/lib/smm/auth";
 import { publishSmmEvent } from "@/lib/smm/event-bus";
+import { resolveMediaAssetPublicUrl } from "@/lib/smm/media-storage";
 import {
   SMM_PLATFORMS,
   type SmmPlatform,
@@ -180,6 +181,9 @@ export async function POST(
             : "youtube_shorts"
         ) as SmmPlatform;
         const hashtags = safeJsonParse<string[]>(updated.hashtagsJson, []);
+        const resolvedMediaPublicUrl = updated.mediaAsset
+          ? await resolveMediaAssetPublicUrl(updated.mediaAsset)
+          : null;
 
         return {
           status: 200,
@@ -194,7 +198,8 @@ export async function POST(
               mediaAsset: updated.mediaAsset
                 ? {
                     id: updated.mediaAsset.id,
-                    publicUrl: updated.mediaAsset.publicUrl,
+                    publicUrl:
+                      resolvedMediaPublicUrl ?? updated.mediaAsset.publicUrl,
                     fileName: updated.mediaAsset.fileName,
                     storageProvider: updated.mediaAsset.storageProvider,
                     aspectRatio: updated.mediaAsset.aspectRatio,

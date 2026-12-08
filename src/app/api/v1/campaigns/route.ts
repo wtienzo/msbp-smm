@@ -230,40 +230,50 @@ export async function GET(request: NextRequest) {
     ];
   }
 
-  const { rows, total } = await withTenantRls(auth.tenantId, async (tx) => {
-    const [items, count] = await Promise.all([
-      tx.campaign.findMany({
-        where: pageWhere,
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        take: limit + 1,
-        include: {
-          category: { select: { id: true, slug: true, name: true } },
-          _count: {
-            select: { recommendations: true, scheduledPosts: true },
+  try {
+    const { rows, total } = await withTenantRls(auth.tenantId, async (tx) => {
+      const [items, count] = await Promise.all([
+        tx.campaign.findMany({
+          where: pageWhere,
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: limit + 1,
+          include: {
+            category: { select: { id: true, slug: true, name: true } },
+            _count: {
+              select: { recommendations: true, scheduledPosts: true },
+            },
           },
-        },
-      }),
-      tx.campaign.count({ where: baseWhere }),
-    ]);
-    return { rows: items, total: count };
-  });
+        }),
+        tx.campaign.count({ where: baseWhere }),
+      ]);
+      return { rows: items, total: count };
+    });
 
-  const hasMore = rows.length > limit;
-  const pageItems = hasMore ? rows.slice(0, limit) : rows;
-  const lastItem = pageItems[pageItems.length - 1];
-  const nextCursor =
-    hasMore && lastItem
-      ? encodeCursor({ id: lastItem.id, ts: lastItem.createdAt.getTime() })
-      : null;
+    const hasMore = rows.length > limit;
+    const pageItems = hasMore ? rows.slice(0, limit) : rows;
+    const lastItem = pageItems[pageItems.length - 1];
+    const nextCursor =
+      hasMore && lastItem
+        ? encodeCursor({ id: lastItem.id, ts: lastItem.createdAt.getTime() })
+        : null;
 
-  return NextResponse.json(
-    {
-      campaigns: pageItems.map((row) => serializeCampaign(row)),
-      nextCursor,
-      total,
-    },
-    { headers: { "X-Tenant-ID": auth.tenantId } }
-  );
+    return NextResponse.json(
+      {
+        campaigns: pageItems.map((row) => serializeCampaign(row)),
+        nextCursor,
+        total,
+      },
+      { headers: { "X-Tenant-ID": auth.tenantId } }
+    );
+  } catch {
+    return problemJson({
+      status: 500,
+      code: "ERR-5000",
+      title: "Campaign List Failed",
+      detail: "Unable to list workspace campaigns right now.",
+      instance: INSTANCE,
+    });
+  }
 }
 
 export async function POST(request: NextRequest) {
