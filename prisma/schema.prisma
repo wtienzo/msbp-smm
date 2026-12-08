@@ -1,0 +1,395 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// WORKSPACE & IDENTITY (MSBP TENANT / USER PARITY)
+// ============================================================================
+
+model Workspace {
+  id                String   @id @default(uuid())
+  name              String
+  slug              String   @unique
+  brandVoice        String   @default("Direct") // Educational | Bold | Witty | Direct | Storytelling
+  brandContext      String   @default("")
+  targetAudience    String   @default("")
+  timezone          String   @default("America/New_York")
+  storageUsedBytes  Float    @default(0)
+  storageQuotaBytes Float    @default(10737418240) // 10 GB Cloudflare R2 free-tier default
+  status            String   @default("active") // active | suspended
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  users               WorkspaceUser[]
+  trendCategories     TrendCategory[]
+  trendSignals        TrendSignal[]
+  trackedHashtags     TrackedHashtag[]
+  hashtagSnapshots    HashtagSnapshot[]
+  hashtagCoOccurs     HashtagCoOccurrence[]
+  campaigns           Campaign[]
+  recommendations     PostRecommendation[]
+  mediaAssets         MediaAsset[]
+  scheduledPosts      ScheduledPost[]
+  metricSnapshots     PostMetricSnapshot[]
+  socialConnections   SocialAccountConnection[]
+  domainEvents        SmmDomainEvent[]
+  aiExecutionLogs     AiExecutionLog[]
+  idempotencyRecords  IdempotencyRecord[]
+}
+
+model WorkspaceUser {
+  id           String    @id @default(uuid())
+  tenantId     String
+  workspace    Workspace @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  email        String
+  passwordHash String    @default("")
+  firstName    String
+  lastName     String
+  roleName     String    @default("marketer") // workspace_admin | marketer | viewer
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+
+  @@unique([tenantId, email])
+  @@index([tenantId])
+  @@index([email])
+  @@index([tenantId, createdAt])
+}
+
+// ============================================================================
+// TREND & HASHTAG RADAR
+// ============================================================================
+
+model TrendCategory {
+  id                String    @id @default(uuid())
+  tenantId          String
+  workspace         Workspace @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  slug              String
+  name              String
+  description       String    @default("")
+  keywordsJson      String    @default("[]")
+  youtubeCategoryId String?
+  subredditsJson    String    @default("[]")
+  isActive          Boolean   @default(true)
+  createdAt         DateTime  @default(now())
+
+  trendSignals    TrendSignal[]
+  trackedHashtags TrackedHashtag[]
+  campaigns       Campaign[]
+
+  @@unique([tenantId, slug])
+  @@index([tenantId, createdAt])
+}
+
+model TrendSignal {
+  id              String         @id @default(uuid())
+  tenantId        String
+  workspace       Workspace      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  categoryId      String?
+  category        TrendCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  scope           String         @default("general") // general | category | hashtag
+  source          String         // youtube | google_trends | google_news | reddit | manual
+  externalId      String
+  title           String
+  summary         String         @default("")
+  sourceUrl       String         @default("")
+  regionCode      String         @default("US")
+  velocityScore   Float          @default(50) // 0-100
+  relevanceScore  Float          @default(50) // 0-100
+  tagsJson        String         @default("[]")
+  rawMetadataJson String         @default("{}")
+  status          String         @default("active") // active | dismissed | used
+  observedAt      DateTime       @default(now())
+  expiresAt       DateTime?
+  createdAt       DateTime       @default(now())
+
+  recommendations PostRecommendation[]
+
+  @@unique([tenantId, source, externalId])
+  @@index([tenantId, createdAt])
+  @@index([tenantId, scope, status])
+  @@index([tenantId, categoryId])
+}
+
+model TrackedHashtag {
+  id                         String         @id @default(uuid())
+  tenantId                   String
+  workspace                  Workspace      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  categoryId                 String?
+  category                   TrendCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  tag                        String         // normalized lowercase alphanumeric without leading '#'
+  origin                     String         @default("watchlist") // watchlist | auto_discovered
+  platformsJson              String         @default("[\"youtube_shorts\",\"tiktok\",\"instagram_reels\"]")
+  velocityScore              Float          @default(50) // 0-100
+  momentumDeltaPct           Float          @default(0) // 7-day % change
+  mentionCount7d             Int            @default(0)
+  workspaceAvgEngagementRate Float          @default(0)
+  status                     String         @default("active") // active | paused
+  lastCheckedAt              DateTime?
+  notes                      String         @default("")
+  createdAt                  DateTime       @default(now())
+
+  snapshots       HashtagSnapshot[]
+  coOccurrencesA  HashtagCoOccurrence[] @relation("HashtagCoOccurrenceA")
+  coOccurrencesB  HashtagCoOccurrence[] @relation("HashtagCoOccurrenceB")
+  recommendations PostRecommendation[]
+
+  @@unique([tenantId, tag])
+  @@index([tenantId, createdAt])
+  @@index([tenantId, velocityScore])
+}
+
+model HashtagSnapshot {
+  id               String         @id @default(uuid())
+  tenantId         String
+  workspace        Workspace      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  trackedHashtagId String
+  trackedHashtag   TrackedHashtag @relation(fields: [trackedHashtagId], references: [id], onDelete: Cascade)
+  source           String         // youtube_shorts | google_trends | google_news | instagram_api | manual
+  mentionCount     Int            @default(0)
+  velocityScore    Float          @default(0)
+  samplePostsJson  String         @default("[]")
+  capturedAt       DateTime       @default(now())
+
+  @@index([tenantId, trackedHashtagId, capturedAt])
+  @@index([tenantId, capturedAt])
+}
+
+model HashtagCoOccurrence {
+  id                String         @id @default(uuid())
+  tenantId          String
+  workspace         Workspace      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  hashtagAId        String
+  hashtagA          TrackedHashtag @relation("HashtagCoOccurrenceA", fields: [hashtagAId], references: [id], onDelete: Cascade)
+  hashtagBId        String
+  hashtagB          TrackedHashtag @relation("HashtagCoOccurrenceB", fields: [hashtagBId], references: [id], onDelete: Cascade)
+  coOccurrenceCount Int            @default(1)
+  avgEngagementRate Float?
+  lastObservedAt    DateTime       @default(now())
+
+  @@unique([tenantId, hashtagAId, hashtagBId])
+  @@index([tenantId, hashtagAId])
+  @@index([tenantId, hashtagBId])
+}
+
+// ============================================================================
+// CAMPAIGNS, AI POST STUDIO & MEDIA ASSETS
+// ============================================================================
+
+model Campaign {
+  id                  String         @id @default(uuid())
+  tenantId            String
+  workspace           Workspace      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name                String
+  goal                String         @default("awareness") // awareness | traffic | lead_gen | product_launch
+  description         String         @default("")
+  categoryId          String?
+  category            TrendCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  targetPlatformsJson String         @default("[\"youtube_shorts\",\"tiktok\",\"instagram_reels\"]")
+  utmCampaign         String
+  status              String         @default("active") // draft | active | paused | completed
+  startDate           DateTime?
+  endDate             DateTime?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  recommendations PostRecommendation[]
+  scheduledPosts  ScheduledPost[]
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, status])
+}
+
+model PostRecommendation {
+  id                   String          @id @default(uuid())
+  tenantId             String
+  workspace            Workspace       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  campaignId           String?
+  campaign             Campaign?       @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  trendSignalId        String?
+  trendSignal          TrendSignal?    @relation(fields: [trendSignalId], references: [id], onDelete: SetNull)
+  trackedHashtagId     String?
+  trackedHashtag       TrackedHashtag? @relation(fields: [trackedHashtagId], references: [id], onDelete: SetNull)
+  platform             String          // youtube_shorts | tiktok | instagram_reels
+  title                String
+  hook                 String
+  scriptBeatsJson      String          @default("[]")
+  caption              String          @default("")
+  hashtagsJson         String          @default("[]")
+  cta                  String          @default("")
+  estimatedDurationSec Int             @default(45)
+  suggestedPostTime    String          @default("")
+  higgsfieldPromptJson String          @default("{}")
+  confidenceScore      Float           @default(0.8)
+  aiModel              String          @default("gemini-2.5-flash")
+  status               String          @default("pending_review") // pending_review | approved | rejected | scheduled
+  reviewedByUserId     String?
+  reviewedAt           DateTime?
+  createdAt            DateTime        @default(now())
+
+  scheduledPosts ScheduledPost[]
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, status])
+}
+
+model MediaAsset {
+  id                String    @id @default(uuid())
+  tenantId          String
+  workspace         Workspace @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  source            String    @default("external_url") // manual_upload | external_url | higgsfield_api
+  storageProvider   String    @default("external_url") // external_url | cloudflare_r2 | local_dev
+  storageKey        String    @default("")
+  publicUrl         String
+  fileName          String    @default("")
+  mimeType          String    @default("video/mp4")
+  fileSizeBytes     Int?
+  durationSec       Float?
+  width             Int?
+  height            Int?
+  aspectRatio       String    @default("9:16")
+  specCheckMode     String    @default("unverified") // automated | manual_confirmed | unverified
+  specWarningsJson  String    @default("[]")
+  externalJobId     String?
+  externalJobStatus String?   // queued | rendering | completed | failed
+  createdAt         DateTime  @default(now())
+
+  scheduledPosts ScheduledPost[]
+
+  @@index([tenantId, createdAt])
+}
+
+// ============================================================================
+// SCHEDULER, ASSISTED PUBLISH KIT & POST ACTIVITY ANALYTICS
+// ============================================================================
+
+model ScheduledPost {
+  id               String              @id @default(uuid())
+  tenantId         String
+  workspace        Workspace           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  campaignId       String?
+  campaign         Campaign?           @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  recommendationId String?
+  recommendation   PostRecommendation? @relation(fields: [recommendationId], references: [id], onDelete: SetNull)
+  mediaAssetId     String?
+  mediaAsset       MediaAsset?         @relation(fields: [mediaAssetId], references: [id], onDelete: SetNull)
+  platform         String              // youtube_shorts | tiktok | instagram_reels
+  publishMode      String              @default("assisted_manual") // assisted_manual | api_direct
+  status           String              @default("scheduled") // draft | ready | scheduled | publishing | published | failed | archived
+  scheduledFor     DateTime
+  publishedAt      DateTime?
+  title            String
+  caption          String              @default("")
+  hashtagsJson     String              @default("[]")
+  cta              String              @default("")
+  externalPostId   String?
+  externalPostUrl  String?
+  lastError        String?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  metricSnapshots PostMetricSnapshot[]
+
+  @@index([tenantId, scheduledFor])
+  @@index([tenantId, status])
+  @@index([tenantId, createdAt])
+}
+
+model PostMetricSnapshot {
+  id              String        @id @default(uuid())
+  tenantId        String
+  workspace       Workspace     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  scheduledPostId String
+  scheduledPost   ScheduledPost @relation(fields: [scheduledPostId], references: [id], onDelete: Cascade)
+  platform        String
+  source          String        @default("manual") // youtube_api | instagram_api | tiktok_api | manual | csv_import
+  views           Int           @default(0)
+  likes           Int           @default(0)
+  comments        Int           @default(0)
+  shares          Int           @default(0)
+  saves           Int           @default(0)
+  avgWatchSec     Float?
+  engagementRate  Float         @default(0)
+  notes           String        @default("")
+  capturedAt      DateTime      @default(now())
+
+  @@index([tenantId, scheduledPostId, capturedAt])
+  @@index([tenantId, capturedAt])
+}
+
+// ============================================================================
+// PHASE 2/4 HOOKS, ASYNCAPI V3 OUTBOX, AI AUDIT & IDEMPOTENCY
+// ============================================================================
+
+model SocialAccountConnection {
+  id                String    @id @default(uuid())
+  tenantId          String
+  workspace         Workspace @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  platform          String    // youtube_shorts | tiktok | instagram_reels
+  accountHandle     String    @default("")
+  externalAccountId String    @default("")
+  status            String    @default("disconnected") // disconnected | pending_review | connected | expired
+  scopesJson        String    @default("[]")
+  encryptedTokens   String    @default("")
+  tokenExpiresAt    DateTime?
+  updatedAt         DateTime  @updatedAt
+
+  @@unique([tenantId, platform])
+  @@index([tenantId])
+}
+
+/// AsyncAPI v3 Event Bus / Outbox persistence (MSBP DomainEvent parity)
+model SmmDomainEvent {
+  id            String    @id @default(uuid())
+  eventId       String    @unique
+  eventType     String    // smm.trend.detected.v1, smm.post.published.v1, etc.
+  specVersion   String    @default("3.0.0")
+  tenantId      String
+  workspace     Workspace @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  correlationId String
+  sourceModule  String    @default("smm")
+  consumersJson String    @default("[]")
+  payloadJson   String
+  status        String    @default("delivered") // delivered | retrying | dlq
+  createdAt     DateTime  @default(now())
+
+  @@index([tenantId, createdAt])
+  @@index([eventType])
+}
+
+model AiExecutionLog {
+  id               String    @id @default(uuid())
+  tenantId         String
+  workspace        Workspace @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  actionType       String
+  model            String    @default("gemini-2.5-flash")
+  promptTokens     Int       @default(0)
+  completionTokens Int       @default(0)
+  totalTokens      Int       @default(0)
+  confidenceScore  Float     @default(0.8)
+  status           String    @default("succeeded") // succeeded | fallback | failed
+  metadataJson     String    @default("{}")
+  createdAt        DateTime  @default(now())
+
+  @@index([tenantId, createdAt])
+}
+
+model IdempotencyRecord {
+  id           String    @id @default(uuid())
+  tenantId     String
+  workspace    Workspace @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  key          String
+  method       String
+  path         String
+  requestHash  String    @default("")
+  statusCode   Int
+  responseBody String
+  createdAt    DateTime  @default(now())
+
+  @@unique([tenantId, key])
+  @@index([tenantId, createdAt])
+}
