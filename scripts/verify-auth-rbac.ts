@@ -605,8 +605,45 @@ async function main() {
     assert.ok(stepUpClaims);
     assert.equal(stepUpClaims.authorized_tenants.includes(wsA.id), true);
     assert.equal(stepUpClaims.authorized_tenants.includes(wsB.id), true);
+
+    // Repeated wrong step-up password attempts must be throttled with 429 ERR-4290 + Retry-After
+    let triggeredSwitchStepUpRateLimit = false;
+    for (let attempt = 0; attempt < 15; attempt++) {
+      const bruteRes = await switchWorkspacePost(
+        new NextRequest("http://localhost:3000/api/v1/workspaces/switch", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${attackerLoginBody.token}`,
+            "x-forwarded-for": `10.2.0.${attempt + 1}`,
+          },
+          body: JSON.stringify({
+            workspaceId: wsA.id,
+            password: `WrongGuess-${attempt}!`,
+          }),
+        })
+      );
+      if (bruteRes.status === 429) {
+        assert.ok(
+          bruteRes.headers.get("retry-after"),
+          "Expected Retry-After header on 429 workspace switch step-up response"
+        );
+        assert.equal(
+          ((await bruteRes.json()) as { code?: string }).code,
+          "ERR-4290"
+        );
+        triggeredSwitchStepUpRateLimit = true;
+        break;
+      }
+      assert.equal(bruteRes.status, 403);
+    }
+    assert.equal(
+      triggeredSwitchStepUpRateLimit,
+      true,
+      "Expected repeated wrong step-up password attempts on POST /api/v1/workspaces/switch to return 429 ERR-4290"
+    );
     console.log(
-      "  [PASS] Check 6/11: Cross-tenant takeover & enumeration blocked (403 ERR-4030); valid password step-up verified"
+      "  [PASS] Check 6/11: Cross-tenant takeover & enumeration blocked (403 ERR-4030); step-up password verified & rate-limited (429 ERR-4290)"
     );
 
     // -------------------------------------------------------------------------

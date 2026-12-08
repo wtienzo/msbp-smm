@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma, withTenantRls } from "@/lib/prisma";
-import { checkSmmModuleAccess, problemJson } from "@/lib/smm/api-helpers";
+import {
+  checkRateLimit,
+  checkSmmModuleAccess,
+  problemJson,
+} from "@/lib/smm/api-helpers";
 import {
   isBearerAuthRequest,
   normalizeRole,
@@ -113,10 +117,52 @@ export async function POST(request: NextRequest) {
   let nextAuthorizedTenants = auth.session.authorized_tenants;
 
   if (!isAlreadyAuthorized) {
-    if (
-      !parsed.data.password ||
-      !verifyPassword(parsed.data.password, membership.passwordHash)
-    ) {
+    if (!parsed.data.password) {
+      return problemJson({
+        status: 403,
+        code: "ERR-4030",
+        title: "Workspace Switch Not Authorized",
+        detail:
+          "This workspace is not authorized for your current session. Verify your workspace password to switch.",
+        instance: "/api/v1/workspaces/switch",
+      });
+    }
+
+    const normalizedEmail = auth.session.email.trim().toLowerCase();
+    const ip =
+      request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      "127.0.0.1";
+
+    const targetRl = checkRateLimit({
+      key: `smm-ws-switch-stepup:target:${targetWorkspace.id}:${normalizedEmail}`,
+      maxRequests: 10,
+      windowMs: 60_000,
+    });
+    const callerRl = checkRateLimit({
+      key: `smm-ws-switch-stepup:caller:${auth.session.sub}:${ip}`,
+      maxRequests: 10,
+      windowMs: 60_000,
+    });
+
+    if (!targetRl.allowed || !callerRl.allowed) {
+      const retryAfterSeconds = !targetRl.allowed && !callerRl.allowed
+        ? Math.max(targetRl.retryAfterSeconds, callerRl.retryAfterSeconds)
+        : !targetRl.allowed
+          ? targetRl.retryAfterSeconds
+          : callerRl.retryAfterSeconds;
+
+      return problemJson({
+        status: 429,
+        code: "ERR-4290",
+        title: "Too Many Workspace Switch Attempts",
+        detail:
+          "Rate limit exceeded for workspace password verification. Please wait before trying again.",
+        instance: "/api/v1/workspaces/switch",
+        headers: { "Retry-After": String(retryAfterSeconds) },
+      });
+    }
+
+    if (!verifyPassword(parsed.data.password, membership.passwordHash)) {
       return problemJson({
         status: 403,
         code: "ERR-4030",
