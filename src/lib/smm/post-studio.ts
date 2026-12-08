@@ -322,34 +322,56 @@ export function validatePlatformHashtags(
   };
 }
 
+function normalizeUniqueTags(tags: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const raw of tags) {
+    const clean = normalizeHashtag(raw);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      result.push(clean);
+    }
+  }
+
+  return result;
+}
+
 /**
  * Normalizes and adapts a hashtag list so it automatically respects the target
  * platform's 2026 rules (e.g. `#Shorts` on YouTube Shorts, max 5 on Reels/TikTok).
+ * Preserves curated non-empty hashtags without silently injecting fallback tags.
  */
 export function adaptHashtagsForPlatform(
   platform: SmmPlatform,
   rawTags: string[],
   fallbackTags: string[] = ["smallbusiness", "localbusiness", "verticalvideo"]
 ): string[] {
-  const seen = new Set<string>();
-  const collected: string[] = [];
-
-  for (const raw of [...rawTags, ...fallbackTags]) {
-    const clean = normalizeHashtag(raw);
-    if (clean && !seen.has(clean)) {
-      seen.add(clean);
-      collected.push(clean);
-    }
-  }
+  const normalizedRaw = normalizeUniqueTags(rawTags);
+  const rawWithoutShorts = normalizedRaw.filter((t) => t !== "shorts");
 
   if (platform === "youtube_shorts") {
-    const withoutShorts = collected.filter((t) => t !== "shorts");
-    return ["Shorts", ...withoutShorts.slice(0, 4)];
+    if (normalizedRaw.length > 0) {
+      return ["Shorts", ...rawWithoutShorts.slice(0, 4)];
+    }
+    const normalizedFallback = normalizeUniqueTags(fallbackTags).filter(
+      (t) => t !== "shorts"
+    );
+    return ["Shorts", ...normalizedFallback.slice(0, 4)];
   }
 
-  const withoutShorts = collected.filter((t) => t !== "shorts");
-  const pool = withoutShorts.length > 0 ? withoutShorts : collected;
-  return pool.slice(0, MAX_REELS_TIKTOK_HASHTAGS);
+  if (rawWithoutShorts.length > 0) {
+    return rawWithoutShorts.slice(0, MAX_REELS_TIKTOK_HASHTAGS);
+  }
+
+  const normalizedFallback = normalizeUniqueTags(fallbackTags).filter(
+    (t) => t !== "shorts"
+  );
+  if (normalizedFallback.length > 0) {
+    return normalizedFallback.slice(0, MAX_REELS_TIKTOK_HASHTAGS);
+  }
+
+  return normalizedRaw.slice(0, MAX_REELS_TIKTOK_HASHTAGS);
 }
 
 function getDefaultHiggsfieldPrompt(topic: string): HiggsfieldPrompt {

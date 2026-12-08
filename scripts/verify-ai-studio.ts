@@ -4,6 +4,7 @@ import { prisma, withTenantRls } from "@/lib/prisma";
 import { hashPassword, signSessionToken } from "@/lib/smm/auth";
 import { callGeminiJson } from "@/lib/smm/gemini";
 import {
+  adaptHashtagsForPlatform,
   generateVerticalVideoBrief,
   sanitizeUntrustedTrendText,
   validatePlatformHashtags,
@@ -108,7 +109,7 @@ async function main() {
     assert.equal(/process\.env/i.test(roleHijackSanitized), false);
     assert.equal(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(roleHijackSanitized), false);
     console.log(
-      "  [PASS] Check 1/8: sanitizeUntrustedTrendText neutralizes prompt injection, role markers, and control chars"
+      "  [PASS] Check 1/10: sanitizeUntrustedTrendText neutralizes prompt injection, role markers, and control chars"
     );
 
     // -------------------------------------------------------------------------
@@ -151,7 +152,7 @@ async function main() {
     assert.equal(reelsValid.valid, true);
     assert.equal(reelsValid.warnings.length, 0);
     console.log(
-      "  [PASS] Check 2/8: validatePlatformHashtags enforces 2026 5-hashtag limit on Instagram Reels and TikTok"
+      "  [PASS] Check 2/10: validatePlatformHashtags enforces 2026 5-hashtag limit on Instagram Reels and TikTok"
     );
 
     // -------------------------------------------------------------------------
@@ -174,7 +175,7 @@ async function main() {
     assert.equal(shortsValid.valid, true);
     assert.equal(shortsValid.warnings.length, 0);
     console.log(
-      "  [PASS] Check 3/8: validatePlatformHashtags warns when YouTube Shorts omits #Shorts"
+      "  [PASS] Check 3/10: validatePlatformHashtags warns when YouTube Shorts omits #Shorts"
     );
 
     // -------------------------------------------------------------------------
@@ -236,7 +237,7 @@ async function main() {
     assert.ok(recCreatedEvent, "Expected smm.recommendation.created.v1 domain event");
     createdDomainEventIds.push(recCreatedEvent.id);
     console.log(
-      "  [PASS] Check 4/8: generateVerticalVideoBrief without GEMINI_API_KEY returns deterministic 9:16 brief, logs AiExecutionLog, and emits event"
+      "  [PASS] Check 4/10: generateVerticalVideoBrief without GEMINI_API_KEY returns deterministic 9:16 brief, logs AiExecutionLog, and emits event"
     );
 
     // -------------------------------------------------------------------------
@@ -309,7 +310,7 @@ async function main() {
     globalThis.fetch = originalFetch;
     delete process.env.GEMINI_API_KEY;
     console.log(
-      "  [PASS] Check 5/8: Gemini uses x-goog-api-key header (never query param) and falls back cleanly on malformed JSON"
+      "  [PASS] Check 5/10: Gemini uses x-goog-api-key header (never query param) and falls back cleanly on malformed JSON"
     );
 
     // -------------------------------------------------------------------------
@@ -360,7 +361,7 @@ async function main() {
     );
     assert.equal(viewerPatchRes.status, 403);
     console.log(
-      "  [PASS] Check 6/8: RBAC allows viewer reads and blocks viewer writes with 403 ERR-4030"
+      "  [PASS] Check 6/10: RBAC allows viewer reads and blocks viewer writes with 403 ERR-4030"
     );
 
     // -------------------------------------------------------------------------
@@ -394,7 +395,7 @@ async function main() {
       process.env.SMM_AI_MONTHLY_CALL_LIMIT = originalMonthlyLimit;
     }
     console.log(
-      "  [PASS] Check 7/8: Workspace monthly AI quota returns 429 ERR-4291 RFC 7807 when exceeded"
+      "  [PASS] Check 7/10: Workspace monthly AI quota returns 429 ERR-4291 RFC 7807 when exceeded"
     );
 
     // -------------------------------------------------------------------------
@@ -535,10 +536,245 @@ async function main() {
     assert.equal(deleteRes.status, 200);
 
     console.log(
-      "  [PASS] Check 8/8: HITL approval gate & cloneToAllPlatforms=true creates 3 ScheduledPost rows and emits smm.post.scheduled.v1"
+      "  [PASS] Check 8/10: HITL approval gate & cloneToAllPlatforms=true creates 3 ScheduledPost rows and emits smm.post.scheduled.v1"
     );
 
-    console.log("\nAI Studio & Safety verification passed (8/8 checks).");
+    // -------------------------------------------------------------------------
+    // Check 9: Curated hashtag preservation without fallback tag injection
+    // -------------------------------------------------------------------------
+    assert.deepEqual(
+      adaptHashtagsForPlatform("tiktok", ["indiegames", "cozygames"]),
+      ["indiegames", "cozygames"]
+    );
+    assert.deepEqual(
+      adaptHashtagsForPlatform("instagram_reels", ["Shorts", "indiegames", "cozygames"]),
+      ["indiegames", "cozygames"]
+    );
+    assert.deepEqual(
+      adaptHashtagsForPlatform("youtube_shorts", ["indiegames", "cozygames"]),
+      ["Shorts", "indiegames", "cozygames"]
+    );
+
+    const curatedBrief = await generateVerticalVideoBrief({
+      tenantId: workspaceId,
+      platform: "tiktok",
+      topic: `Cozy indie game launch trailer ${suffix}`,
+      clusterHashtags: ["#indiegames", "#cozygames"],
+    });
+    createdRecommendationIds.push(curatedBrief.id);
+    if (curatedBrief.aiExecutionLogId) {
+      createdAiLogIds.push(curatedBrief.aiExecutionLogId);
+    }
+
+    const curatedCreatedEvent = await withTenantRls(workspaceId, (tx) =>
+      tx.smmDomainEvent.findFirst({
+        where: {
+          tenantId: workspaceId!,
+          eventType: "smm.recommendation.created.v1",
+          payloadJson: { contains: curatedBrief.id },
+        },
+        orderBy: { createdAt: "desc" },
+      })
+    );
+    if (curatedCreatedEvent) createdDomainEventIds.push(curatedCreatedEvent.id);
+
+    const curatedApproveRes = await patchRecommendation(
+      new NextRequest(
+        `http://localhost:3005/api/v1/recommendations/${curatedBrief.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            Authorization: `Bearer ${marketerToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            action: "approve",
+            hashtags: ["indiegames", "cozygames"],
+          }),
+        }
+      ),
+      { params: Promise.resolve({ id: curatedBrief.id }) }
+    );
+    assert.equal(curatedApproveRes.status, 200);
+
+    const curatedSchedRes = await scheduleRecommendation(
+      new NextRequest(
+        `http://localhost:3005/api/v1/recommendations/${curatedBrief.id}/schedule`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${marketerToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            scheduledFor: scheduledForIso,
+            cloneToAllPlatforms: true,
+          }),
+        }
+      ),
+      { params: Promise.resolve({ id: curatedBrief.id }) }
+    );
+    assert.equal(curatedSchedRes.status, 201);
+    const curatedSchedBody = await curatedSchedRes.json();
+    assert.equal(curatedSchedBody.scheduledPosts.length, 3);
+
+    for (const post of curatedSchedBody.scheduledPosts as Array<{
+      id: string;
+      platform: string;
+      hashtags: string[];
+    }>) {
+      createdScheduledPostIds.push(post.id);
+      if (post.platform === "tiktok" || post.platform === "instagram_reels") {
+        assert.deepEqual(
+          post.hashtags,
+          ["indiegames", "cozygames"],
+          `Expected curated tags preserved on ${post.platform}, got ${JSON.stringify(post.hashtags)}`
+        );
+        assert.equal(post.hashtags.includes("smallbusiness"), false);
+      } else if (post.platform === "youtube_shorts") {
+        assert.deepEqual(post.hashtags, ["Shorts", "indiegames", "cozygames"]);
+      }
+    }
+
+    const curatedSchedEvent = await withTenantRls(workspaceId, (tx) =>
+      tx.smmDomainEvent.findFirst({
+        where: {
+          tenantId: workspaceId!,
+          eventType: "smm.post.scheduled.v1",
+          payloadJson: { contains: curatedBrief.id },
+        },
+        orderBy: { createdAt: "desc" },
+      })
+    );
+    if (curatedSchedEvent) createdDomainEventIds.push(curatedSchedEvent.id);
+
+    console.log(
+      "  [PASS] Check 9/10: adaptHashtagsForPlatform and /schedule preserve curated hashtags without injecting fallback tags"
+    );
+
+    // -------------------------------------------------------------------------
+    // Check 10: Concurrent Promise.all double-schedule atomicity (1x 201, 1x 409 ERR-4091)
+    // -------------------------------------------------------------------------
+    const raceBrief = await generateVerticalVideoBrief({
+      tenantId: workspaceId,
+      platform: "instagram_reels",
+      topic: `Atomic scheduling concurrency test ${suffix}`,
+      clusterHashtags: ["#indiegames", "#cozygames"],
+    });
+    createdRecommendationIds.push(raceBrief.id);
+    if (raceBrief.aiExecutionLogId) {
+      createdAiLogIds.push(raceBrief.aiExecutionLogId);
+    }
+
+    const raceCreatedEvent = await withTenantRls(workspaceId, (tx) =>
+      tx.smmDomainEvent.findFirst({
+        where: {
+          tenantId: workspaceId!,
+          eventType: "smm.recommendation.created.v1",
+          payloadJson: { contains: raceBrief.id },
+        },
+        orderBy: { createdAt: "desc" },
+      })
+    );
+    if (raceCreatedEvent) createdDomainEventIds.push(raceCreatedEvent.id);
+
+    const raceApproveRes = await patchRecommendation(
+      new NextRequest(
+        `http://localhost:3005/api/v1/recommendations/${raceBrief.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            Authorization: `Bearer ${marketerToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ action: "approve" }),
+        }
+      ),
+      { params: Promise.resolve({ id: raceBrief.id }) }
+    );
+    assert.equal(raceApproveRes.status, 200);
+
+    const makeRaceRequest = () =>
+      scheduleRecommendation(
+        new NextRequest(
+          `http://localhost:3005/api/v1/recommendations/${raceBrief.id}/schedule`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${marketerToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              scheduledFor: scheduledForIso,
+              cloneToAllPlatforms: true,
+            }),
+          }
+        ),
+        { params: Promise.resolve({ id: raceBrief.id }) }
+      );
+
+    const [raceResA, raceResB] = await Promise.all([
+      makeRaceRequest(),
+      makeRaceRequest(),
+    ]);
+    const raceResults = await Promise.all(
+      [raceResA, raceResB].map(async (res) => ({
+        status: res.status,
+        body: await res.json(),
+      }))
+    );
+
+    const createdResponses = raceResults.filter((r) => r.status === 201);
+    const conflictResponses = raceResults.filter((r) => r.status === 409);
+
+    assert.equal(
+      createdResponses.length,
+      1,
+      `Expected exactly 1 concurrent schedule to succeed with 201, got statuses: ${raceResults.map((r) => r.status).join(", ")}`
+    );
+    assert.equal(
+      conflictResponses.length,
+      1,
+      `Expected exactly 1 concurrent schedule to fail with 409, got statuses: ${raceResults.map((r) => r.status).join(", ")}`
+    );
+    assert.equal(conflictResponses[0].body.code, "ERR-4091");
+
+    for (const post of createdResponses[0].body.scheduledPosts as Array<{
+      id: string;
+    }>) {
+      createdScheduledPostIds.push(post.id);
+    }
+
+    const persistedRacePosts = await withTenantRls(workspaceId, (tx) =>
+      tx.scheduledPost.findMany({
+        where: { tenantId: workspaceId!, recommendationId: raceBrief.id },
+        select: { id: true },
+      })
+    );
+    assert.equal(
+      persistedRacePosts.length,
+      3,
+      `Expected exactly 3 ScheduledPost rows (zero duplicates), found ${persistedRacePosts.length}`
+    );
+
+    const raceSchedEvents = await withTenantRls(workspaceId, (tx) =>
+      tx.smmDomainEvent.findMany({
+        where: {
+          tenantId: workspaceId!,
+          eventType: "smm.post.scheduled.v1",
+          payloadJson: { contains: raceBrief.id },
+        },
+        select: { id: true },
+      })
+    );
+    assert.equal(raceSchedEvents.length, 1);
+    for (const evt of raceSchedEvents) createdDomainEventIds.push(evt.id);
+
+    console.log(
+      "  [PASS] Check 10/10: Concurrent Promise.all double-schedule returns 1x 201 and 1x 409 ERR-4091 with zero duplicate ScheduledPost rows"
+    );
+
+    console.log("\nAI Studio & Safety verification passed (10/10 checks).");
   } finally {
     globalThis.fetch = originalFetch;
     if (originalGeminiKey === undefined) {

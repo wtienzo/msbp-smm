@@ -143,28 +143,6 @@ export async function POST(
       auth.tenantId,
       async () => {
         const result = await withTenantRls(auth.tenantId, async (tx) => {
-          const recommendation = await tx.postRecommendation.findFirst({
-            where: { id, tenantId: auth.tenantId },
-          });
-
-          if (!recommendation) {
-            throw new ScheduleDomainError(
-              404,
-              "ERR-4040",
-              "Recommendation Not Found",
-              "The specified post recommendation does not exist in this workspace."
-            );
-          }
-
-          if (recommendation.status !== "approved") {
-            throw new ScheduleDomainError(
-              409,
-              "ERR-4091",
-              "Recommendation Must Be Approved Before Scheduling",
-              `Recommendation status is "${recommendation.status}". Approve the brief in HITL review before scheduling.`
-            );
-          }
-
           if (parsed.data.mediaAssetId) {
             const media = await tx.mediaAsset.findFirst({
               where: {
@@ -183,14 +161,9 @@ export async function POST(
             }
           }
 
-          const resolvedCampaignId =
-            parsed.data.campaignId !== undefined
-              ? parsed.data.campaignId
-              : recommendation.campaignId;
-
-          if (resolvedCampaignId) {
+          if (parsed.data.campaignId) {
             const campaign = await tx.campaign.findFirst({
-              where: { id: resolvedCampaignId, tenantId: auth.tenantId },
+              where: { id: parsed.data.campaignId, tenantId: auth.tenantId },
               select: { id: true },
             });
             if (!campaign) {
@@ -202,6 +175,58 @@ export async function POST(
               );
             }
           }
+
+          // Atomically claim the approved -> scheduled transition before creating
+          // ScheduledPost rows so concurrent requests cannot double-schedule.
+          const claimed = await tx.postRecommendation.updateMany({
+            where: {
+              id,
+              tenantId: auth.tenantId,
+              status: "approved",
+            },
+            data: { status: "scheduled" },
+          });
+
+          if (claimed.count === 0) {
+            const existing = await tx.postRecommendation.findFirst({
+              where: { id, tenantId: auth.tenantId },
+              select: { id: true, status: true },
+            });
+
+            if (!existing) {
+              throw new ScheduleDomainError(
+                404,
+                "ERR-4040",
+                "Recommendation Not Found",
+                "The specified post recommendation does not exist in this workspace."
+              );
+            }
+
+            throw new ScheduleDomainError(
+              409,
+              "ERR-4091",
+              "Recommendation Must Be Approved Before Scheduling",
+              `Recommendation status is "${existing.status}". Approve the brief in HITL review before scheduling.`
+            );
+          }
+
+          const recommendation = await tx.postRecommendation.findFirst({
+            where: { id, tenantId: auth.tenantId },
+          });
+
+          if (!recommendation) {
+            throw new ScheduleDomainError(
+              404,
+              "ERR-4040",
+              "Recommendation Not Found",
+              "The specified post recommendation does not exist in this workspace."
+            );
+          }
+
+          const resolvedCampaignId =
+            parsed.data.campaignId !== undefined
+              ? parsed.data.campaignId
+              : recommendation.campaignId;
 
           const basePlatform = (
             (SMM_PLATFORMS as readonly string[]).includes(recommendation.platform)
@@ -245,9 +270,8 @@ export async function POST(
             createdPosts.push(post);
           }
 
-          const updatedRecommendation = await tx.postRecommendation.update({
-            where: { id: recommendation.id },
-            data: { status: "scheduled" },
+          const updatedRecommendation = await tx.postRecommendation.findFirstOrThrow({
+            where: { id: recommendation.id, tenantId: auth.tenantId },
             include: {
               campaign: {
                 select: { id: true, name: true, utmCampaign: true },
