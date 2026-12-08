@@ -11,7 +11,10 @@ import {
 
 const loginSchema = z.object({
   email: z.string().trim().email("Provide a valid email address"),
-  password: z.string().min(1, "Password is required"),
+  password: z
+    .string()
+    .min(1, "Password is required")
+    .max(128, "Password must be at most 128 characters"),
   workspaceSlug: z.string().trim().min(1).optional(),
 });
 
@@ -68,6 +71,24 @@ export async function POST(request: NextRequest) {
   }
 
   const normalizedEmail = parsed.data.email.toLowerCase();
+  const emailRl = checkRateLimit({
+    key: `smm-auth-login:email:${normalizedEmail}`,
+    maxRequests: 15,
+    windowMs: 60_000,
+  });
+
+  if (!emailRl.allowed) {
+    return problemJson({
+      status: 429,
+      code: "ERR-4290",
+      title: "Too Many Login Attempts",
+      detail:
+        "Rate limit exceeded for this account. Please wait before trying again.",
+      instance: "/api/v1/auth/login",
+      headers: { "Retry-After": String(emailRl.retryAfterSeconds) },
+    });
+  }
+
   const candidateTenantIds = await resolveLoginTenantIds(normalizedEmail);
 
   const matchedMemberships: VerifiedMembership[] = [];
@@ -161,6 +182,9 @@ export async function POST(request: NextRequest) {
 
   const role = normalizeRole(selected.roleName);
   const fullName = `${selected.firstName} ${selected.lastName}`.trim();
+  const authorizedTenants = Array.from(
+    new Set(matchedMemberships.map((m) => m.tenantId))
+  );
 
   const token = signSessionToken({
     sub: selected.id,
@@ -168,6 +192,7 @@ export async function POST(request: NextRequest) {
     name: fullName,
     role,
     tenant_id: selected.tenantId,
+    authorized_tenants: authorizedTenants,
   });
 
   const res = NextResponse.json({

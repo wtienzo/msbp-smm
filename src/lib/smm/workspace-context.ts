@@ -3,7 +3,7 @@ import { prisma, withTenantRls } from "@/lib/prisma";
 import { checkSmmModuleAccess } from "./api-helpers";
 import {
   getSession,
-  listWorkspacesForEmail,
+  listAuthorizedWorkspaces,
   normalizeRole,
   type SmmRole,
   type SmmSessionClaims,
@@ -77,8 +77,8 @@ export async function getWorkspaceContext(): Promise<WorkspaceShellContext> {
   const membership = await withTenantRls(workspace.id, (tx) =>
     tx.workspaceUser.findFirst({
       where: {
+        id: session.sub,
         tenantId: workspace.id,
-        email: session.email.toLowerCase(),
         isActive: true,
       },
       select: {
@@ -95,7 +95,10 @@ export async function getWorkspaceContext(): Promise<WorkspaceShellContext> {
     redirect("/login");
   }
 
-  const workspaces = await listWorkspacesForEmail(membership.email);
+  const workspaces = await listAuthorizedWorkspaces(
+    membership.email,
+    session.authorized_tenants
+  );
   const effectiveRole = normalizeRole(membership.roleName);
   const fullName =
     `${membership.firstName} ${membership.lastName}`.trim() || session.name;

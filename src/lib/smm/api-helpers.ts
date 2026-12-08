@@ -1,7 +1,19 @@
 import crypto from "node:crypto";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma, withTenantRls } from "@/lib/prisma";
+
+export function isPrismaUniqueConstraintError(error: unknown): boolean {
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    return error.code === "P2002";
+  }
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "P2002"
+  );
+}
 
 export interface ValidationErrorItem {
   field: string;
@@ -240,17 +252,22 @@ export async function handleIdempotency(
       })
     );
     if (existing) {
-      if (
-        existing.requestHash &&
-        requestHash &&
-        existing.requestHash !== requestHash
-      ) {
+      const methodOrPathMismatch =
+        existing.method !== request.method || existing.path !== path;
+      const hashMismatch =
+        Boolean(existing.requestHash || requestHash) &&
+        existing.requestHash !== requestHash;
+
+      if (methodOrPathMismatch || hashMismatch) {
         return problemJson({
           status: 422,
           code: "ERR-4220",
-          title: "Idempotency Payload Mismatch",
-          detail:
-            "This Idempotency-Key was previously used with a different request payload.",
+          title: methodOrPathMismatch
+            ? "Idempotency Endpoint Mismatch"
+            : "Idempotency Payload Mismatch",
+          detail: methodOrPathMismatch
+            ? "This Idempotency-Key was previously used with a different HTTP method or endpoint."
+            : "This Idempotency-Key was previously used with a different request payload.",
           instance: path,
         });
       }
@@ -316,10 +333,29 @@ interface RateLimitBucket {
   resetAt: number;
 }
 
+const MAX_RATE_LIMIT_BUCKETS = 5_000;
 const rateLimitBuckets = new Map<string, RateLimitBucket>();
 
+function pruneAndBoundRateLimitBuckets(now: number): void {
+  if (rateLimitBuckets.size < MAX_RATE_LIMIT_BUCKETS) {
+    return;
+  }
+
+  for (const [key, bucket] of rateLimitBuckets.entries()) {
+    if (bucket.resetAt <= now) {
+      rateLimitBuckets.delete(key);
+    }
+  }
+
+  while (rateLimitBuckets.size >= MAX_RATE_LIMIT_BUCKETS) {
+    const oldestKey = rateLimitBuckets.keys().next().value;
+    if (oldestKey === undefined) break;
+    rateLimitBuckets.delete(oldestKey);
+  }
+}
+
 /**
- * Simple in-memory fixed-window rate limiter for auth and sensitive endpoints.
+ * Bounded in-memory fixed-window rate limiter for auth and sensitive endpoints.
  */
 export function checkRateLimit(params: {
   key: string;
@@ -330,6 +366,10 @@ export function checkRateLimit(params: {
   const existing = rateLimitBuckets.get(params.key);
 
   if (!existing || existing.resetAt <= now) {
+    if (existing) {
+      rateLimitBuckets.delete(params.key);
+    }
+    pruneAndBoundRateLimitBuckets(now);
     rateLimitBuckets.set(params.key, {
       count: 1,
       resetAt: now + params.windowMs,

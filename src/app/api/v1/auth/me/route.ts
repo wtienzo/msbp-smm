@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { problemJson } from "@/lib/smm/api-helpers";
 import {
-  listWorkspacesForEmail,
+  listAuthorizedWorkspaces,
   requireWorkspaceAuth,
 } from "@/lib/smm/auth";
 
@@ -34,7 +34,10 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  const workspaces = await listWorkspacesForEmail(auth.session.email);
+  const workspaces = await listAuthorizedWorkspaces(
+    auth.session.email,
+    auth.session.authorized_tenants
+  );
 
   return NextResponse.json(
     {

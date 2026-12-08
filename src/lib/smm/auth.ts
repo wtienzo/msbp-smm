@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { cookies } from "next/headers";
 import type { NextRequest, NextResponse } from "next/server";
-import { resolveLoginTenantIds, withTenantRls } from "@/lib/prisma";
+import { withTenantRls } from "@/lib/prisma";
 import { checkSmmModuleAccess, problemJson } from "./api-helpers";
 
 export const SESSION_COOKIE_NAME = "smm_session";
@@ -15,6 +15,7 @@ export interface SmmSessionClaims {
   name: string;
   role: SmmRole;
   tenant_id: string;
+  authorized_tenants: string[];
   iat: number;
   exp: number;
 }
@@ -30,13 +31,28 @@ export interface UserWorkspaceMembership {
 }
 
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+const MIN_SIGNING_SECRET_LENGTH = 32;
+const DEV_FALLBACK_SIGNING_SECRET =
+  "smm-dev-signing-secret-change-in-production-32chars";
 
-function getSigningSecret(): string {
-  return (
-    process.env.SMM_AUTH_SECRET ||
-    process.env.MSBP_AUTH_SECRET ||
-    "smm-dev-signing-secret-change-in-production-32chars"
-  );
+export function getSigningSecret(): string {
+  const smmSecret = process.env.SMM_AUTH_SECRET?.trim();
+  if (smmSecret && smmSecret.length >= MIN_SIGNING_SECRET_LENGTH) {
+    return smmSecret;
+  }
+
+  const msbpSecret = process.env.MSBP_AUTH_SECRET?.trim();
+  if (msbpSecret && msbpSecret.length >= MIN_SIGNING_SECRET_LENGTH) {
+    return msbpSecret;
+  }
+
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "SMM_AUTH_SECRET or MSBP_AUTH_SECRET must be set to at least 32 characters in production."
+    );
+  }
+
+  return DEV_FALLBACK_SIGNING_SECRET;
 }
 
 /**
@@ -99,8 +115,17 @@ export function signSessionToken(
   payload: Omit<SmmSessionClaims, "sid" | "iat" | "exp">
 ): string {
   const nowSec = Math.floor(Date.now() / 1000);
+  const authorizedTenants = Array.from(
+    new Set([
+      payload.tenant_id,
+      ...payload.authorized_tenants.filter(
+        (tenantId) => typeof tenantId === "string" && tenantId.trim().length > 0
+      ),
+    ])
+  );
   const claims: SmmSessionClaims = {
     ...payload,
+    authorized_tenants: authorizedTenants,
     sid: crypto.randomUUID(),
     iat: nowSec,
     exp: nowSec + SESSION_TTL_SECONDS,
@@ -154,6 +179,11 @@ export function verifySessionToken(
       typeof claims.tenant_id !== "string" ||
       typeof claims.role !== "string" ||
       !isValidRole(claims.role) ||
+      !Array.isArray(claims.authorized_tenants) ||
+      !claims.authorized_tenants.every(
+        (tenantId) => typeof tenantId === "string" && tenantId.trim().length > 0
+      ) ||
+      !claims.authorized_tenants.includes(claims.tenant_id) ||
       typeof claims.iat !== "number" ||
       typeof claims.exp !== "number"
     ) {
@@ -172,26 +202,33 @@ export function verifySessionToken(
 
 /**
  * Determines whether the Secure cookie flag should be set.
- * Enforces Secure in production / HTTPS while allowing local loopback HTTP E2E runs.
+ * Returns false ONLY for explicit loopback hosts (localhost / 127.0.0.1) over
+ * non-HTTPS; forces Secure in production regardless of spoofed X-Forwarded-Proto.
  */
 export function isSecureRequest(request?: NextRequest): boolean {
   if (!request) return process.env.NODE_ENV === "production";
+
   const forwardedProto = request.headers
     .get("x-forwarded-proto")
     ?.split(",")[0]
     ?.trim()
     .toLowerCase();
-  if (forwardedProto) {
-    return forwardedProto === "https";
-  }
-  if (request.nextUrl.protocol === "https:") {
+
+  if (request.nextUrl.protocol === "https:" || forwardedProto === "https") {
     return true;
   }
-  const hostname = request.nextUrl.hostname;
+
+  const hostname = request.nextUrl.hostname.toLowerCase();
   if (hostname === "localhost" || hostname === "127.0.0.1") {
     return false;
   }
+
   return process.env.NODE_ENV === "production";
+}
+
+export function isBearerAuthRequest(request: NextRequest): boolean {
+  const authHeader = request.headers.get("authorization");
+  return Boolean(authHeader?.startsWith("Bearer "));
 }
 
 export function setSessionCookie(
@@ -301,11 +338,53 @@ export async function requireWorkspaceAuth(
     };
   }
 
-  // Enforce RBAC role matrix
+  // Verify live active WorkspaceUser membership and current role under PostgreSQL 16 RLS
+  const liveMember = await withTenantRls(session.tenant_id, (tx) =>
+    tx.workspaceUser.findFirst({
+      where: {
+        id: session.sub,
+        tenantId: session.tenant_id,
+        isActive: true,
+      },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        roleName: true,
+      },
+    })
+  );
+
+  if (!liveMember) {
+    return {
+      ok: false,
+      response: problemJson({
+        status: 401,
+        code: "ERR-4010",
+        title: "Session Inactive",
+        detail:
+          "Your workspace account is inactive or no longer exists. Please sign in again.",
+        instance,
+      }),
+    };
+  }
+
+  const effectiveRole = normalizeRole(liveMember.roleName);
+  const liveName =
+    `${liveMember.firstName} ${liveMember.lastName}`.trim() || session.name;
+  const liveSession: SmmSessionClaims = {
+    ...session,
+    email: liveMember.email,
+    name: liveName,
+    role: effectiveRole,
+  };
+
+  // Enforce RBAC role matrix against live database role
   if (
     options?.roles &&
     options.roles.length > 0 &&
-    !options.roles.includes(session.role)
+    !options.roles.includes(effectiveRole)
   ) {
     return {
       ok: false,
@@ -313,7 +392,7 @@ export async function requireWorkspaceAuth(
         status: 403,
         code: "ERR-4030",
         title: "Insufficient Role Permissions",
-        detail: `Role "${session.role}" is not permitted to perform this action.`,
+        detail: `Role "${effectiveRole}" is not permitted to perform this action.`,
         instance,
       }),
     };
@@ -336,22 +415,30 @@ export async function requireWorkspaceAuth(
     };
   }
 
-  return { ok: true, session, tenantId: session.tenant_id };
+  return { ok: true, session: liveSession, tenantId: session.tenant_id };
 }
 
 /**
- * Lists all active workspaces an email belongs to while strictly honoring PostgreSQL 16 RLS.
+ * Lists active workspaces strictly filtered to the session's verified authorized_tenants
+ * while honoring PostgreSQL 16 RLS so unauthorized workspaces are never disclosed.
  */
-export async function listWorkspacesForEmail(
-  email: string
+export async function listAuthorizedWorkspaces(
+  email: string,
+  authorizedTenants: readonly string[]
 ): Promise<UserWorkspaceMembership[]> {
   const normalizedEmail = email.trim().toLowerCase();
-  if (!normalizedEmail) return [];
+  const uniqueAuthorizedTenants = Array.from(
+    new Set(
+      authorizedTenants.filter(
+        (tenantId) => typeof tenantId === "string" && tenantId.trim().length > 0
+      )
+    )
+  );
+  if (!normalizedEmail || uniqueAuthorizedTenants.length === 0) return [];
 
-  const candidateTenantIds = await resolveLoginTenantIds(normalizedEmail);
   const memberships: UserWorkspaceMembership[] = [];
 
-  for (const tenantId of candidateTenantIds) {
+  for (const tenantId of uniqueAuthorizedTenants) {
     const member = await withTenantRls(tenantId, (tx) =>
       tx.workspaceUser.findFirst({
         where: {
