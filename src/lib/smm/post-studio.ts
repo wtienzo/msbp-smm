@@ -222,7 +222,7 @@ export function sanitizeUntrustedTrendText(
     .replace(/<\|[^|]{1,40}\|>/gi, " ")
     .replace(/\[\/?(?:INST|SYS|SYSTEM|USER|ASSISTANT)\]/gi, " ")
     .replace(
-      /<\/?(?:system|assistant|developer|instructions?|prompt|untrusted_trend_context)[^>]*>/gi,
+      /<\/?(?:system|assistant|developer|instructions?|prompt|untrusted_[a-z0-9_]+)[^>]*>/gi,
       " "
     )
     .replace(/```[a-zA-Z0-9_-]*/g, " ")

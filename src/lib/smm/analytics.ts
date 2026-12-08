@@ -790,7 +790,7 @@ export async function importSmmMetricsCsv(
       }
     }
 
-    const created: ImportedSnapshotSummary[] = [];
+    const rowsToInsert: Prisma.PostMetricSnapshotCreateManyInput[] = [];
 
     for (const row of parsed.rows) {
       let matchedPost:
@@ -813,57 +813,59 @@ export async function importSmmMetricsCsv(
         continue;
       }
 
-      const snap = await tx.postMetricSnapshot.create({
-        data: {
-          tenantId,
-          scheduledPostId: matchedPost.id,
-          platform: matchedPost.platform,
-          source: "csv_import",
-          views: row.views,
-          likes: row.likes,
-          comments: row.comments,
-          shares: row.shares,
-          saves: row.saves,
-          avgWatchSec: row.avgWatchSec,
-          engagementRate: row.engagementRate,
-          notes: row.notes,
-          capturedAt: row.capturedAt,
-        },
-        select: {
-          id: true,
-          scheduledPostId: true,
-          platform: true,
-          views: true,
-          likes: true,
-          comments: true,
-          shares: true,
-          saves: true,
-          avgWatchSec: true,
-          engagementRate: true,
-          capturedAt: true,
-        },
-      });
-
-      created.push({
-        id: snap.id,
-        scheduledPostId: snap.scheduledPostId,
-        platform: snap.platform,
-        views: snap.views,
-        likes: snap.likes,
-        comments: snap.comments,
-        shares: snap.shares,
-        saves: snap.saves,
-        avgWatchSec: snap.avgWatchSec,
-        engagementRate: snap.engagementRate,
-        capturedAt: snap.capturedAt.toISOString(),
+      rowsToInsert.push({
+        tenantId,
+        scheduledPostId: matchedPost.id,
+        platform: matchedPost.platform,
+        source: "csv_import",
+        views: row.views,
+        likes: row.likes,
+        comments: row.comments,
+        shares: row.shares,
+        saves: row.saves,
+        avgWatchSec: row.avgWatchSec,
+        engagementRate: row.engagementRate,
+        notes: row.notes,
+        capturedAt: row.capturedAt,
       });
     }
 
-    if (created.length > 0) {
-      await recomputeHashtagEngagementInTx(tx, tenantId);
+    if (rowsToInsert.length === 0) {
+      return [] as ImportedSnapshotSummary[];
     }
 
-    return created;
+    const insertedRows = await tx.postMetricSnapshot.createManyAndReturn({
+      data: rowsToInsert,
+      select: {
+        id: true,
+        scheduledPostId: true,
+        platform: true,
+        views: true,
+        likes: true,
+        comments: true,
+        shares: true,
+        saves: true,
+        avgWatchSec: true,
+        engagementRate: true,
+        capturedAt: true,
+      },
+    });
+
+    await recomputeHashtagEngagementInTx(tx, tenantId);
+
+    return insertedRows.map((snap) => ({
+      id: snap.id,
+      scheduledPostId: snap.scheduledPostId,
+      platform: snap.platform,
+      views: snap.views,
+      likes: snap.likes,
+      comments: snap.comments,
+      shares: snap.shares,
+      saves: snap.saves,
+      avgWatchSec: snap.avgWatchSec,
+      engagementRate: snap.engagementRate,
+      capturedAt: snap.capturedAt.toISOString(),
+    }));
   });
 
   errors.sort((a, b) => a.rowNumber - b.rowNumber);
@@ -1034,48 +1036,51 @@ export async function syncYouTubePostMetrics(
     };
   }
 
-  // Phase 3: Short RLS write tx to persist snapshots and recompute hashtag engagement
+  // Phase 3: Short RLS write tx to batch-persist snapshots and recompute hashtag engagement
   const now = new Date();
-  const syncedCount = await withTenantRls(tenantId, async (tx) => {
-    let inserted = 0;
+  const rowsToInsert: Prisma.PostMetricSnapshotCreateManyInput[] = [];
+  for (const post of matchedPosts) {
+    const stats = statsByVideoId.get(post.externalPostId);
+    if (!stats) continue;
 
-    for (const post of matchedPosts) {
-      const stats = statsByVideoId.get(post.externalPostId);
-      if (!stats) continue;
+    const engagementRate = computeEngagementRate({
+      views: stats.views,
+      likes: stats.likes,
+      comments: stats.comments,
+      shares: 0,
+      saves: 0,
+    });
 
-      const engagementRate = computeEngagementRate({
-        views: stats.views,
-        likes: stats.likes,
-        comments: stats.comments,
-        shares: 0,
-        saves: 0,
-      });
+    rowsToInsert.push({
+      tenantId,
+      scheduledPostId: post.id,
+      platform: "youtube_shorts",
+      source: "youtube_api",
+      views: stats.views,
+      likes: stats.likes,
+      comments: stats.comments,
+      shares: 0,
+      saves: 0,
+      engagementRate,
+      notes: "YouTube Data API v3 batch sync",
+      capturedAt: now,
+    });
+  }
 
-      await tx.postMetricSnapshot.create({
-        data: {
-          tenantId,
-          scheduledPostId: post.id,
-          platform: "youtube_shorts",
-          source: "youtube_api",
-          views: stats.views,
-          likes: stats.likes,
-          comments: stats.comments,
-          shares: 0,
-          saves: 0,
-          engagementRate,
-          notes: "YouTube Data API v3 batch sync",
-          capturedAt: now,
-        },
-      });
-      inserted += 1;
-    }
+  const syncedCount =
+    rowsToInsert.length > 0
+      ? await withTenantRls(tenantId, async (tx) => {
+          const batchResult = await tx.postMetricSnapshot.createMany({
+            data: rowsToInsert,
+          });
 
-    if (inserted > 0) {
-      await recomputeHashtagEngagementInTx(tx, tenantId);
-    }
+          if (batchResult.count > 0) {
+            await recomputeHashtagEngagementInTx(tx, tenantId);
+          }
 
-    return inserted;
-  });
+          return batchResult.count;
+        })
+      : 0;
 
   // Phase 4: Emit smm.metrics.synced.v1 domain event
   if (syncedCount > 0) {

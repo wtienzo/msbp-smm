@@ -55,6 +55,17 @@ export async function GET(request: NextRequest) {
     ];
   }
 
+  const snapshotWindowWhere: Prisma.PostMetricSnapshotWhereInput = {
+    tenantId: auth.tenantId,
+    capturedAt: { gte: windowStart },
+    ...(platformParam && isSupportedSmmPlatform(platformParam)
+      ? { platform: platformParam }
+      : {}),
+    ...(campaignIdParam
+      ? { scheduledPost: { campaignId: campaignIdParam } }
+      : {}),
+  };
+
   try {
     const data = await withTenantRls(auth.tenantId, async (tx) => {
       const [
@@ -63,6 +74,7 @@ export async function GET(request: NextRequest) {
         publishedPostCount,
         allFilteredPosts,
         recentSnapshots,
+        totalSnapshotCount,
         topHashtags,
       ] = await Promise.all([
         tx.scheduledPost.findMany({
@@ -108,17 +120,8 @@ export async function GET(request: NextRequest) {
           },
         }),
         tx.postMetricSnapshot.findMany({
-          where: {
-            tenantId: auth.tenantId,
-            capturedAt: { gte: windowStart },
-            ...(platformParam && isSupportedSmmPlatform(platformParam)
-              ? { platform: platformParam }
-              : {}),
-            ...(campaignIdParam
-              ? { scheduledPost: { campaignId: campaignIdParam } }
-              : {}),
-          },
-          orderBy: [{ capturedAt: "asc" }, { id: "asc" }],
+          where: snapshotWindowWhere,
+          orderBy: [{ capturedAt: "desc" }, { id: "desc" }],
           take: 500,
           select: {
             id: true,
@@ -135,6 +138,7 @@ export async function GET(request: NextRequest) {
             capturedAt: true,
           },
         }),
+        tx.postMetricSnapshot.count({ where: snapshotWindowWhere }),
         tx.trackedHashtag.findMany({
           where: { tenantId: auth.tenantId, status: "active" },
           orderBy: [
@@ -158,6 +162,7 @@ export async function GET(request: NextRequest) {
         publishedPostCount,
         allFilteredPosts,
         recentSnapshots,
+        totalSnapshotCount,
         topHashtags,
       };
     });
@@ -237,7 +242,23 @@ export async function GET(request: NextRequest) {
       }))
       .sort((a, b) => b.views - a.views);
 
-    // Daily timeline aggregation from snapshots within the requested window
+    // Daily timeline aggregation: keep only the latest snapshot per (dateKey, scheduledPostId)
+    // so multiple syncs/imports on the same day never double-count cumulative views.
+    // recentSnapshots is ordered capturedAt DESC, id DESC so first-seen is latest.
+    const latestPerPostDay = new Map<
+      string,
+      (typeof data.recentSnapshots)[number]
+    >();
+    for (const snap of data.recentSnapshots) {
+      const dateKey = snap.capturedAt.toISOString().slice(0, 10);
+      const dedupKey = `${dateKey}::${snap.scheduledPostId}`;
+      if (!latestPerPostDay.has(dedupKey)) {
+        latestPerPostDay.set(dedupKey, snap);
+      }
+    }
+
+    const chronologicalDeduped = Array.from(latestPerPostDay.values()).reverse();
+
     const timelineMap = new Map<
       string,
       {
@@ -249,7 +270,7 @@ export async function GET(request: NextRequest) {
       }
     >();
 
-    for (const snap of data.recentSnapshots) {
+    for (const snap of chronologicalDeduped) {
       const dateKey = snap.capturedAt.toISOString().slice(0, 10);
       const bucket = timelineMap.get(dateKey) ?? {
         date: dateKey,
@@ -266,17 +287,19 @@ export async function GET(request: NextRequest) {
       timelineMap.set(dateKey, bucket);
     }
 
-    const timeline = Array.from(timelineMap.values()).map((bucket) => ({
-      date: bucket.date,
-      snapshots: bucket.snapshots,
-      views: bucket.views,
-      engagements: bucket.engagements,
-      avgEngagementRate:
-        bucket.snapshots > 0
-          ? Math.round((bucket.rateSum / bucket.snapshots) * 1_000_000) /
-            1_000_000
-          : 0,
-    }));
+    const timeline = Array.from(timelineMap.values())
+      .map((bucket) => ({
+        date: bucket.date,
+        snapshots: bucket.snapshots,
+        views: bucket.views,
+        engagements: bucket.engagements,
+        avgEngagementRate:
+          bucket.snapshots > 0
+            ? Math.round((bucket.rateSum / bucket.snapshots) * 1_000_000) /
+              1_000_000
+            : 0,
+      }))
+      .sort((a, b) => a.date.localeCompare(b.date));
 
     const hasMore = data.paginatedPosts.length > limit;
     const pageRows = hasMore
@@ -349,7 +372,7 @@ export async function GET(request: NextRequest) {
           avgEngagementRate,
           publishedPostCount: data.publishedPostCount,
           trackedPostCount,
-          snapshotCount: data.recentSnapshots.length,
+          snapshotCount: data.totalSnapshotCount,
         },
         posts,
         timeline,
