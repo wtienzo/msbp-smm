@@ -1,0 +1,116 @@
+name: SMM CI Verification
+
+on:
+  push:
+    branches: [main, feat/*]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build, PostgreSQL 16 RLS, Security, API & Playwright E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: smm_owner
+          POSTGRES_PASSWORD: smm_ci_password
+          POSTGRES_DB: smm_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U smm_owner -d smm_db"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Lint latest commit message (Conventional Commits)
+        run: |
+          chmod +x scripts/commit-lint.sh
+          ./scripts/commit-lint.sh "$(git log -1 --pretty=%B)"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client, push PostgreSQL 16 schema, apply RLS & seed
+        env:
+          DATABASE_URL: "postgresql://smm_owner:smm_ci_password@127.0.0.1:5432/smm_db?schema=public"
+        run: |
+          npx prisma generate
+          npx prisma db push
+          PGPASSWORD=smm_ci_password psql -h 127.0.0.1 -U smm_owner -d smm_db -v ON_ERROR_STOP=1 -f prisma/rls/enable-rls.sql
+          npm run db:seed
+
+      - name: Run TypeScript check & ESLint
+        run: |
+          npx tsc --noEmit
+          npm run lint
+
+      - name: Run PostgreSQL 16 RLS, Auth/RBAC, Trends, AI Studio, Calendar & Activity verification suites (smm_app)
+        env:
+          DATABASE_URL: "postgresql://smm_app:smm_app_dev_password@127.0.0.1:5432/smm_db?schema=public"
+          ADMIN_DATABASE_URL: "postgresql://smm_owner:smm_ci_password@127.0.0.1:5432/smm_db?schema=public"
+          SMM_AUTH_SECRET: "ci-ephemeral-smm-signing-secret-not-for-prod-64chars"
+        run: |
+          npm run test:security
+          npm run test:auth
+          npm run test:trends
+          npm run test:ai
+          npm run test:calendar
+          npm run test:activity
+
+      - name: Production build
+        env:
+          DATABASE_URL: "postgresql://smm_app:smm_app_dev_password@127.0.0.1:5432/smm_db?schema=public"
+          SMM_AUTH_SECRET: "ci-ephemeral-smm-signing-secret-not-for-prod-64chars"
+        run: npm run build
+
+      - name: Install Playwright Chromium browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Verify production login security lock & run Playwright Chromium E2E suite (smm_app)
+        env:
+          DATABASE_URL: "postgresql://smm_app:smm_app_dev_password@127.0.0.1:5432/smm_db?schema=public"
+          ADMIN_DATABASE_URL: "postgresql://smm_owner:smm_ci_password@127.0.0.1:5432/smm_db?schema=public"
+          SMM_AUTH_SECRET: "ci-ephemeral-smm-signing-secret-not-for-prod-64chars"
+          BASE_URL: "http://127.0.0.1:3000"
+          CI: "true"
+        run: |
+          npm run start -- -H 127.0.0.1 -p 3000 &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID || true" EXIT
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:3000/login > /dev/null && break
+            sleep 1
+          done
+          # Verify unauthenticated / redirects to /login and demo password is hidden in production HTML
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:3000/)
+          test "$STATUS" = "307" -o "$STATUS" = "302"
+          ! curl -sf http://127.0.0.1:3000/login | grep -q "SmmDemo2026"
+          npm run test:pw
+
+      - name: Upload Playwright failure report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7
