@@ -57,15 +57,22 @@ export function LoginFormClient({
         body: JSON.stringify(payload),
       });
 
-      const data = (await res.json()) as {
+      const data = (await res.json().catch(() => null)) as {
         detail?: string;
         requiresWorkspaceSelection?: boolean;
         workspaces?: WorkspaceOption[];
-      };
+      } | null;
 
       if (!res.ok) {
         throw new Error(
-          data.detail ?? "Sign in failed. Check your credentials and try again."
+          data?.detail ??
+            `Sign in failed (HTTP ${res.status}). Check your Vercel environment variables and runtime logs.`
+        );
+      }
+
+      if (!data) {
+        throw new Error(
+          "Received an empty response from the sign-in service. Please try again."
         );
       }
 
