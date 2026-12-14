@@ -78,7 +78,15 @@ export async function GET(
     returnTo: "/settings",
   });
 
-  const origin = request.nextUrl.origin;
+  const forwardedHost =
+    request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+    request.headers.get("host")?.trim();
+  const forwardedProto =
+    request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ||
+    request.nextUrl.protocol.replace(/:$/, "");
+  const origin = forwardedHost
+    ? `${forwardedProto}://${forwardedHost}`
+    : request.nextUrl.origin;
   const redirectUri = `${origin}/api/v1/social/oauth/${platform}/callback`;
   const authorizeUrl = buildPlatformAuthorizeUrl({
     platform,

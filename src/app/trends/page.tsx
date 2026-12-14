@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { withTenantRls } from "@/lib/prisma";
 import { safeJsonParse } from "@/lib/smm/api-helpers";
 import { getHashtagGraph } from "@/lib/smm/hashtag-graph";
+import { listWorkspaceSocialAccounts } from "@/lib/smm/social/oauth-providers";
 import { getWorkspaceContext } from "@/lib/smm/workspace-context";
 import { TrendRadarWorkspace } from "@/components/trends/TrendRadarWorkspace";
 
@@ -16,7 +17,7 @@ export const metadata: Metadata = {
 export default async function TrendsPage() {
   const context = await getWorkspaceContext();
 
-  const [{ categories, trends, hashtags, lastSyncAt }, graph] =
+  const [{ categories, trends, hashtags, lastSyncAt }, graph, socialAccounts] =
     await Promise.all([
       withTenantRls(context.tenantId, async (tx) => {
         const [
@@ -135,7 +136,19 @@ export default async function TrendsPage() {
         };
       }),
       getHashtagGraph(context.tenantId),
+      listWorkspaceSocialAccounts(context.tenantId),
     ]);
+
+  const igAccount = socialAccounts.find((a) => a.platform === "instagram_reels");
+  const instagramHashtagStatus =
+    igAccount && igAccount.status === "connected"
+      ? {
+          connected: true,
+          handle: igAccount.accountHandle,
+          used7d: igAccount.igHashtagBudget?.used7d ?? 0,
+          limit7d: igAccount.igHashtagBudget?.limit7d ?? 30,
+        }
+      : null;
 
   return (
     <TrendRadarWorkspace
@@ -151,6 +164,7 @@ export default async function TrendsPage() {
       initialHashtags={hashtags}
       initialGraph={graph}
       initialLastSyncAt={lastSyncAt}
+      instagramHashtagStatus={instagramHashtagStatus}
     />
   );
 }

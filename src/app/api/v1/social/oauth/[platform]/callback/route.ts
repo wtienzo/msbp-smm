@@ -25,12 +25,25 @@ function clearOAuthStateCookie(res: NextResponse, request: NextRequest): void {
   });
 }
 
+function resolveOrigin(request: NextRequest): string {
+  const forwardedHost =
+    request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+    request.headers.get("host")?.trim();
+  const forwardedProto =
+    request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ||
+    request.nextUrl.protocol.replace(/:$/, "");
+  return forwardedHost
+    ? `${forwardedProto}://${forwardedHost}`
+    : request.nextUrl.origin;
+}
+
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ platform: string }> }
 ) {
   const { platform } = await context.params;
   const instance = `/api/v1/social/oauth/${platform}/callback`;
+  const origin = resolveOrigin(request);
 
   const auth = await requireWorkspaceAuth(request, {
     roles: ["workspace_admin"],
@@ -50,7 +63,7 @@ export async function GET(
 
   const oauthError = request.nextUrl.searchParams.get("error");
   if (oauthError) {
-    const dest = new URL("/settings", request.url);
+    const dest = new URL("/settings", origin);
     dest.searchParams.set("oauthError", oauthError.slice(0, 80));
     dest.searchParams.set("platform", platform);
     const res = NextResponse.redirect(dest, 307);
@@ -89,7 +102,7 @@ export async function GET(
   }
 
   try {
-    const redirectUri = `${request.nextUrl.origin}/api/v1/social/oauth/${platform}/callback`;
+    const redirectUri = `${origin}/api/v1/social/oauth/${platform}/callback`;
     const exchanged = await exchangePlatformOAuthCode({
       platform,
       code,
@@ -152,7 +165,7 @@ export async function GET(
       });
     });
 
-    const dest = new URL(cookiePayload.returnTo || "/settings", request.url);
+    const dest = new URL(cookiePayload.returnTo || "/settings", origin);
     dest.searchParams.set("connected", platform);
     const res = NextResponse.redirect(dest, 307);
     res.headers.set("Cache-Control", "no-store");
@@ -176,7 +189,7 @@ export async function GET(
       error instanceof Error
         ? error.message.slice(0, 240)
         : "Unable to complete OAuth connection.";
-    const dest = new URL("/settings", request.url);
+    const dest = new URL("/settings", origin);
     dest.searchParams.set("oauthError", detail);
     dest.searchParams.set("platform", platform);
     const res = NextResponse.redirect(dest, 307);

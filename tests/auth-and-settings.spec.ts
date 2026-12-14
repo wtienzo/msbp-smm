@@ -272,7 +272,7 @@ test.describe("Auth, Workspace Shell, Command Center & Settings", () => {
     ).toBeVisible();
     await expect(
       page.getByRole("heading", {
-        name: /phase 2: direct auto-publishing oauth & instagram hashtag search/i,
+        name: /connected social accounts/i,
       })
     ).toBeVisible();
     await expect(

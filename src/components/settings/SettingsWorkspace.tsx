@@ -1,13 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Building2,
   Check,
   Copy,
   KeyRound,
-  Layers,
   Plug,
   Tag,
   Users,
@@ -16,7 +15,9 @@ import {
 import type { SmmRole, UserWorkspaceMembership } from "@/lib/smm/auth";
 import type { AiProviderStatus } from "@/lib/smm/gemini";
 import type { MediaStorageStatus } from "@/lib/smm/media-storage";
+import type { SanitizedSocialAccount } from "@/lib/smm/social/oauth-providers";
 import type { ActiveWorkspaceDetail } from "@/lib/smm/workspace-context";
+import { ConnectedAccountsPanel } from "./ConnectedAccountsPanel";
 
 export interface SettingsTeammate {
   id: string;
@@ -58,6 +59,7 @@ interface SettingsWorkspaceProps {
   initialWorkspaces: UserWorkspaceMembership[];
   initialUsers: SettingsTeammate[];
   initialCategories: SettingsCategory[];
+  initialSocialAccounts: SanitizedSocialAccount[];
   integrations: SettingsIntegrationsStatus;
 }
 
@@ -100,6 +102,7 @@ export function SettingsWorkspace({
   initialWorkspaces,
   initialUsers,
   initialCategories,
+  initialSocialAccounts,
   integrations,
 }: SettingsWorkspaceProps) {
   const router = useRouter();
@@ -1816,60 +1819,42 @@ export function SettingsWorkspace({
           </div>
         </div>
 
-        {/* Phase 2 & Phase 3 Roadmap Cards */}
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--surface-subtle)] p-5 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[var(--ink)]">
-                <Layers
-                  className="h-4 w-4 text-[var(--accent)]"
-                  aria-hidden="true"
-                />
-                <h3 className="text-sm font-semibold">
-                  Phase 2: Direct Auto-Publishing OAuth &amp; Instagram Hashtag
-                  Search
-                </h3>
-              </div>
-              <span className="shrink-0 rounded-full border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
-                Roadmap
-              </span>
-            </div>
-            <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
-              Connect verified YouTube Data API v3 upload OAuth, TikTok Content
-              Posting API, and Meta Instagram Graph API accounts for one-click
-              auto-publishing and live Instagram hashtag search. Version 1 ships
-              with zero-cost Assisted Publish Kits and full schema readiness.
-            </p>
-          </div>
+        {/* Phase 2: Connected Social Accounts Vault */}
+        <Suspense fallback={null}>
+          <ConnectedAccountsPanel
+            initialAccounts={initialSocialAccounts}
+            isAdmin={isAdmin}
+          />
+        </Suspense>
 
-          <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--surface-subtle)] p-5 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[var(--ink)]">
-                <Video
-                  className="h-4 w-4 text-[var(--accent)]"
-                  aria-hidden="true"
-                />
-                <h3 className="text-sm font-semibold">
-                  Phase 3: Higgsfield AI Video Generation (api.higgsfield.ai)
-                </h3>
-              </div>
-              <span className="shrink-0 rounded-full border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
-                Roadmap
-              </span>
+        {/* Phase 3 Roadmap Card */}
+        <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--surface-subtle)] p-5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[var(--ink)]">
+              <Video
+                className="h-4 w-4 text-[var(--accent)]"
+                aria-hidden="true"
+              />
+              <h3 className="text-sm font-semibold">
+                Phase 3: Higgsfield AI Video Generation (api.higgsfield.ai)
+              </h3>
             </div>
-            <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
-              Trigger automated 9:16 vertical video rendering directly from AI
-              Post Studio briefs via{" "}
-              <span className="font-mono text-[var(--ink)]">
-                api.higgsfield.ai
-              </span>
-              . Every v1 recommendation already stores structured{" "}
-              <span className="font-mono text-[var(--ink)]">
-                higgsfieldPromptJson
-              </span>{" "}
-              scene cues ready for Phase 3 activation.
-            </p>
+            <span className="shrink-0 rounded-full border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+              Roadmap
+            </span>
           </div>
+          <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+            Trigger automated 9:16 vertical video rendering directly from AI
+            Post Studio briefs via{" "}
+            <span className="font-mono text-[var(--ink)]">
+              api.higgsfield.ai
+            </span>
+            . Every v1 recommendation already stores structured{" "}
+            <span className="font-mono text-[var(--ink)]">
+              higgsfieldPromptJson
+            </span>{" "}
+            scene cues ready for Phase 3 activation.
+          </p>
         </div>
       </section>
     </div>

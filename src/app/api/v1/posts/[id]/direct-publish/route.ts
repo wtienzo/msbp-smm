@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { handleIdempotency, problemJson } from "@/lib/smm/api-helpers";
 import { requireWorkspaceAuth } from "@/lib/smm/auth";
 import { dispatchDirectPublishForPost } from "@/lib/smm/social/publish-dispatcher";
