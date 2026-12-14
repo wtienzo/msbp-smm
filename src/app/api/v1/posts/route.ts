@@ -17,6 +17,7 @@ import {
   type SmmPlatform,
   validatePlatformHashtags,
 } from "@/lib/smm/post-studio";
+import { evaluateMediaForDirectPublish } from "@/lib/smm/social/media-gate";
 
 const INSTANCE = "/api/v1/posts";
 
@@ -32,6 +33,23 @@ const ALL_POST_STATUSES = [
 
 const CREATABLE_POST_STATUSES = ["draft", "ready", "scheduled"] as const;
 const PUBLISH_MODES = ["assisted_manual", "api_direct"] as const;
+
+const platformOptionsSchema = z
+  .object({
+    privacyStatus: z.enum(["private", "unlisted", "public"]).optional(),
+    tiktokPrivacyLevel: z
+      .enum([
+        "SELF_ONLY",
+        "MUTUAL_FOLLOW_FRIENDS",
+        "FOLLOWER_OF_CREATOR",
+        "PUBLIC_TO_EVERYONE",
+      ])
+      .optional(),
+    allowComment: z.boolean().optional(),
+    allowDuet: z.boolean().optional(),
+    allowStitch: z.boolean().optional(),
+  })
+  .optional();
 
 const createPostSchema = z.object({
   platform: z.enum(SMM_PLATFORMS),
@@ -51,6 +69,7 @@ const createPostSchema = z.object({
     }),
   status: z.enum(CREATABLE_POST_STATUSES).optional().default("scheduled"),
   publishMode: z.enum(PUBLISH_MODES).optional().default("assisted_manual"),
+  platformOptions: platformOptionsSchema,
   campaignId: z.string().trim().min(1).nullable().optional(),
   recommendationId: z.string().trim().min(1).nullable().optional(),
   mediaAssetId: z.string().trim().min(1).nullable().optional(),
@@ -121,6 +140,11 @@ async function serializePost(row: {
   cta: string;
   externalPostId: string | null;
   externalPostUrl: string | null;
+  platformJobId: string | null;
+  publishAttempts: number;
+  nextRetryAt: Date | null;
+  publishedCapability: string | null;
+  platformOptionsJson: string;
   lastError: string | null;
   createdAt: Date;
   updatedAt: Date;
@@ -128,6 +152,10 @@ async function serializePost(row: {
 }) {
   const platform = normalizePlatform(row.platform);
   const hashtags = safeJsonParse<string[]>(row.hashtagsJson, []);
+  const platformOptions = safeJsonParse<Record<string, unknown>>(
+    row.platformOptionsJson,
+    {}
+  );
   const hashtagValidation = validatePlatformHashtags(platform, hashtags);
   const resolvedMediaPublicUrl = row.mediaAsset
     ? await resolveMediaAssetPublicUrl(row.mediaAsset)
@@ -181,6 +209,11 @@ async function serializePost(row: {
     cta: row.cta,
     externalPostId: row.externalPostId,
     externalPostUrl: row.externalPostUrl,
+    platformJobId: row.platformJobId,
+    publishAttempts: row.publishAttempts,
+    nextRetryAt: row.nextRetryAt,
+    publishedCapability: row.publishedCapability,
+    platformOptions,
     lastError: row.lastError,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -424,7 +457,6 @@ export async function POST(request: NextRequest) {
           if (data.mediaAssetId) {
             const media = await tx.mediaAsset.findFirst({
               where: { id: data.mediaAssetId, tenantId: auth.tenantId },
-              select: { id: true },
             });
             if (!media) {
               throw new PostDomainError(
@@ -433,6 +465,17 @@ export async function POST(request: NextRequest) {
                 "Media Asset Not Found",
                 "The specified media asset does not exist in this workspace."
               );
+            }
+            if (data.publishMode === "api_direct") {
+              const gate = await evaluateMediaForDirectPublish(media);
+              if (!gate.ok) {
+                throw new PostDomainError(
+                  422,
+                  gate.code,
+                  "Media Not Eligible for Direct Publishing",
+                  gate.reason
+                );
+              }
             }
           }
 
@@ -444,6 +487,7 @@ export async function POST(request: NextRequest) {
               mediaAssetId: data.mediaAssetId ?? null,
               platform: data.platform,
               publishMode: data.publishMode,
+              platformOptionsJson: JSON.stringify(data.platformOptions ?? {}),
               status: data.status,
               scheduledFor: scheduledForDate,
               title: data.title,

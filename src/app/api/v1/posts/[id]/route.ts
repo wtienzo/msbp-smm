@@ -10,6 +10,7 @@ import {
   type SmmPlatform,
   validatePlatformHashtags,
 } from "@/lib/smm/post-studio";
+import { evaluateMediaForDirectPublish } from "@/lib/smm/social/media-gate";
 
 const EDITABLE_POST_STATUSES = [
   "draft",
@@ -20,6 +21,23 @@ const EDITABLE_POST_STATUSES = [
 ] as const;
 
 const PUBLISH_MODES = ["assisted_manual", "api_direct"] as const;
+
+const platformOptionsSchema = z
+  .object({
+    privacyStatus: z.enum(["private", "unlisted", "public"]).optional(),
+    tiktokPrivacyLevel: z
+      .enum([
+        "SELF_ONLY",
+        "MUTUAL_FOLLOW_FRIENDS",
+        "FOLLOWER_OF_CREATOR",
+        "PUBLIC_TO_EVERYONE",
+      ])
+      .optional(),
+    allowComment: z.boolean().optional(),
+    allowDuet: z.boolean().optional(),
+    allowStitch: z.boolean().optional(),
+  })
+  .optional();
 
 const updatePostSchema = z
   .object({
@@ -37,6 +55,7 @@ const updatePostSchema = z
       .optional(),
     status: z.enum(EDITABLE_POST_STATUSES).optional(),
     publishMode: z.enum(PUBLISH_MODES).optional(),
+    platformOptions: platformOptionsSchema,
     campaignId: z.string().trim().min(1).nullable().optional(),
     mediaAssetId: z.string().trim().min(1).nullable().optional(),
   })
@@ -137,6 +156,11 @@ async function serializePost(row: {
   cta: string;
   externalPostId: string | null;
   externalPostUrl: string | null;
+  platformJobId: string | null;
+  publishAttempts: number;
+  nextRetryAt: Date | null;
+  publishedCapability: string | null;
+  platformOptionsJson: string;
   lastError: string | null;
   createdAt: Date;
   updatedAt: Date;
@@ -144,6 +168,10 @@ async function serializePost(row: {
 }) {
   const platform = normalizePlatform(row.platform);
   const hashtags = safeJsonParse<string[]>(row.hashtagsJson, []);
+  const platformOptions = safeJsonParse<Record<string, unknown>>(
+    row.platformOptionsJson,
+    {}
+  );
   const hashtagValidation = validatePlatformHashtags(platform, hashtags);
   const publishKit = buildPublishKit({
     platform,
@@ -205,6 +233,11 @@ async function serializePost(row: {
       cta: row.cta,
       externalPostId: row.externalPostId,
       externalPostUrl: row.externalPostUrl,
+      platformJobId: row.platformJobId,
+      publishAttempts: row.publishAttempts,
+      nextRetryAt: row.nextRetryAt,
+      publishedCapability: row.publishedCapability,
+      platformOptions,
       lastError: row.lastError,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
@@ -293,7 +326,14 @@ export async function PATCH(
   const outcome = await withTenantRls(auth.tenantId, async (tx) => {
     const existing = await tx.scheduledPost.findFirst({
       where: { id, tenantId: auth.tenantId },
-      select: { id: true, platform: true, status: true },
+      select: {
+        id: true,
+        platform: true,
+        status: true,
+        publishMode: true,
+        mediaAssetId: true,
+        publishedCapability: true,
+      },
     });
 
     if (!existing) {
@@ -310,13 +350,22 @@ export async function PATCH(
       }
     }
 
-    if (data.mediaAssetId) {
+    const effectiveMediaId =
+      data.mediaAssetId !== undefined ? data.mediaAssetId : existing.mediaAssetId;
+    const effectivePublishMode = data.publishMode ?? existing.publishMode;
+
+    if (effectiveMediaId) {
       const media = await tx.mediaAsset.findFirst({
-        where: { id: data.mediaAssetId, tenantId: auth.tenantId },
-        select: { id: true },
+        where: { id: effectiveMediaId, tenantId: auth.tenantId },
       });
       if (!media) {
         return { kind: "invalid_media" as const };
+      }
+      if (effectivePublishMode === "api_direct") {
+        const gate = await evaluateMediaForDirectPublish(media);
+        if (!gate.ok) {
+          return { kind: "media_gate_failed" as const, reason: gate.reason };
+        }
       }
     }
 
@@ -332,6 +381,9 @@ export async function PATCH(
     if (data.publishMode !== undefined) {
       updateData.publishMode = data.publishMode;
     }
+    if (data.platformOptions !== undefined) {
+      updateData.platformOptionsJson = JSON.stringify(data.platformOptions);
+    }
     if (data.campaignId !== undefined) updateData.campaignId = data.campaignId;
     if (data.mediaAssetId !== undefined) {
       updateData.mediaAssetId = data.mediaAssetId;
@@ -339,7 +391,21 @@ export async function PATCH(
     if (data.scheduledFor !== undefined) {
       updateData.scheduledFor = new Date(data.scheduledFor);
     }
-    if (data.status !== undefined) updateData.status = data.status;
+    if (data.status !== undefined) {
+      updateData.status = data.status;
+      // Reset retry / inbox_draft tracking when user explicitly reschedules from failed or inbox_draft
+      if (
+        data.status === "scheduled" &&
+        (existing.status === "failed" ||
+          existing.publishedCapability === "inbox_draft")
+      ) {
+        updateData.publishAttempts = 0;
+        updateData.nextRetryAt = null;
+        updateData.lastError = null;
+        updateData.platformJobId = null;
+        updateData.publishedCapability = null;
+      }
+    }
     if (data.hashtags !== undefined) {
       const validation = validatePlatformHashtags(
         effectivePlatform,
@@ -405,6 +471,16 @@ export async function PATCH(
       code: "ERR-4040",
       title: "Media Asset Not Found",
       detail: "The specified media asset does not exist in this workspace.",
+      instance,
+    });
+  }
+
+  if (outcome.kind === "media_gate_failed") {
+    return problemJson({
+      status: 422,
+      code: "ERR-4221",
+      title: "Media Not Eligible for Direct Publishing",
+      detail: outcome.reason,
       instance,
     });
   }
