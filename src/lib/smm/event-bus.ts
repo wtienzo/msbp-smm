@@ -7,8 +7,12 @@ export type SmmEventType =
   | "smm.recommendation.created.v1"
   | "smm.post.scheduled.v1"
   | "smm.post.published.v1"
+  | "smm.post.publish_failed.v1"
   | "smm.metrics.synced.v1"
-  | "smm.video.generated.v1";
+  | "smm.video.generated.v1"
+  | "smm.account.connected.v1"
+  | "smm.account.disconnected.v1"
+  | "smm.account.expired.v1";
 
 export const SMM_EVENT_SUBSCRIPTION_MATRIX: Record<
   SmmEventType,
@@ -44,6 +48,12 @@ export const SMM_EVENT_SUBSCRIPTION_MATRIX: Record<
     sideEffect:
       "Records published post URL and begins performance tracking snapshots.",
   },
+  "smm.post.publish_failed.v1": {
+    producer: "smm",
+    consumers: ["calendar", "workspace_alerts"],
+    sideEffect:
+      "Surfaces direct publishing failure and prompts retry or Assisted Manual fallback.",
+  },
   "smm.metrics.synced.v1": {
     producer: "smm",
     consumers: ["post_activity", "hashtag_radar"],
@@ -55,6 +65,24 @@ export const SMM_EVENT_SUBSCRIPTION_MATRIX: Record<
     consumers: ["media_library", "calendar"],
     sideEffect:
       "Attaches rendered 9:16 vertical video asset from Phase 3 generator to media library.",
+  },
+  "smm.account.connected.v1": {
+    producer: "smm",
+    consumers: ["settings", "calendar", "post_activity"],
+    sideEffect:
+      "Enables direct publishing and automated metric syncing for the connected platform.",
+  },
+  "smm.account.disconnected.v1": {
+    producer: "smm",
+    consumers: ["settings", "calendar"],
+    sideEffect:
+      "Revokes workspace social connection and falls back future posts to Assisted Manual.",
+  },
+  "smm.account.expired.v1": {
+    producer: "smm",
+    consumers: ["settings", "workspace_alerts"],
+    sideEffect:
+      "Flags OAuth token expiration so a Workspace Admin can re-authorize the platform.",
   },
 };
 
