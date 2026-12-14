@@ -2,7 +2,7 @@
 ## Direct Auto-Publishing, OAuth Account Vault, Live Multi-Platform Analytics & Instagram Hashtag Discovery
 
 **Date:** 2026-12-14  
-**Status:** Draft — Pending Product Owner Approval  
+**Status:** Approved (2026-12-14)  
 **Product Owner:** WantonBoy (`wtienzo`)  
 **Repository & Branch:** `wtienzo/msbp-smm` (`feat/smm-phase2-direct-publish`, isolated from live Phase 1 `main`)  
 **Target Budget:** `$0/mo` (official free developer APIs + optional Upstash QStash free tier / Vercel Cron)
