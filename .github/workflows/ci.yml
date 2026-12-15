@@ -64,11 +64,12 @@ jobs:
           npx tsc --noEmit
           npm run lint
 
-      - name: Run PostgreSQL 16 RLS, Auth/RBAC, Trends, AI Studio, Calendar & Activity verification suites (smm_app)
+      - name: Run PostgreSQL 16 RLS, Auth/RBAC, Trends, AI Studio, Calendar, Activity & Phase 2 Social suites (smm_app)
         env:
           DATABASE_URL: "postgresql://smm_app:smm_app_dev_password@127.0.0.1:5432/smm_db?schema=public"
           ADMIN_DATABASE_URL: "postgresql://smm_owner:smm_ci_password@127.0.0.1:5432/smm_db?schema=public"
           SMM_AUTH_SECRET: "ci-ephemeral-smm-signing-secret-not-for-prod-64chars"
+          SMM_TOKEN_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         run: |
           npm run test:security
           npm run test:auth
@@ -76,11 +77,13 @@ jobs:
           npm run test:ai
           npm run test:calendar
           npm run test:activity
+          npm run test:social
 
       - name: Production build
         env:
           DATABASE_URL: "postgresql://smm_app:smm_app_dev_password@127.0.0.1:5432/smm_db?schema=public"
           SMM_AUTH_SECRET: "ci-ephemeral-smm-signing-secret-not-for-prod-64chars"
+          SMM_TOKEN_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         run: npm run build
 
       - name: Install Playwright Chromium browser
@@ -91,10 +94,12 @@ jobs:
           DATABASE_URL: "postgresql://smm_app:smm_app_dev_password@127.0.0.1:5432/smm_db?schema=public"
           ADMIN_DATABASE_URL: "postgresql://smm_owner:smm_ci_password@127.0.0.1:5432/smm_db?schema=public"
           SMM_AUTH_SECRET: "ci-ephemeral-smm-signing-secret-not-for-prod-64chars"
+          SMM_TOKEN_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          SMM_SOCIAL_SANDBOX: "true"
           BASE_URL: "http://127.0.0.1:3000"
           CI: "true"
         run: |
-          npm run start -- -H 127.0.0.1 -p 3000 &
+          ./node_modules/.bin/next start -H 127.0.0.1 -p 3000 &
           SERVER_PID=$!
           trap "kill $SERVER_PID || true" EXIT
           for i in $(seq 1 30); do
