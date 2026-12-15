@@ -45,7 +45,8 @@ jobs:
       - name: Lint latest commit message (Conventional Commits)
         run: |
           chmod +x scripts/commit-lint.sh
-          ./scripts/commit-lint.sh "$(git log -1 --pretty=%B)"
+          TARGET_SHA="${{ github.event.pull_request.head.sha || github.sha }}"
+          ./scripts/commit-lint.sh "$(git log -1 --pretty=%B "$TARGET_SHA")"
 
       - name: Install dependencies
         run: npm ci
