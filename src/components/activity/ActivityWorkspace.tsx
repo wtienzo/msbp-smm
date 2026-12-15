@@ -40,6 +40,7 @@ export interface ActivitySnapshotItem {
   id: string;
   source: string;
   views: number;
+  reach?: number | null;
   likes: number;
   comments: number;
   shares: number;
@@ -111,6 +112,7 @@ export interface ActivityWorkspaceProps {
   initialPlatformBreakdown: ActivityPlatformBreakdown[];
   initialCampaigns: ActivityCampaignOption[];
   initialCategories: ActivityCategoryOption[];
+  connectedPlatforms?: SmmPlatform[];
   youtubeSyncConfigured: boolean;
   initialAiProvider: {
     provider: "gemini" | "deterministic_fallback";
@@ -196,6 +198,7 @@ export function ActivityWorkspace({
   initialPlatformBreakdown,
   initialCampaigns,
   initialCategories,
+  connectedPlatforms = [],
   youtubeSyncConfigured,
   initialAiProvider,
   initialAiQuota,
@@ -214,8 +217,18 @@ export function ActivityWorkspace({
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
 
-  // Banner feedback (YouTube sync, etc.)
+  // Banner feedback (YouTube & Connected Platforms sync)
   const [syncingYoutube, setSyncingYoutube] = useState(false);
+  const [syncingConnected, setSyncingConnected] = useState(false);
+  const [connectedSyncSummary, setConnectedSyncSummary] = useState<
+    Array<{
+      platform: SmmPlatform;
+      connected: boolean;
+      postsSynced: number;
+      snapshotsCreated: number;
+      warning?: string;
+    }> | null
+  >(null);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
@@ -668,6 +681,59 @@ export function ActivityWorkspace({
     }
   }
 
+  async function handleSyncConnectedPlatforms() {
+    if (!canEdit) return;
+    setSyncingConnected(true);
+    setBannerError(null);
+    setBannerMessage(null);
+
+    try {
+      const response = await fetch("/api/v1/activity/sync-connected", {
+        method: "POST",
+      });
+      const body = (await response.json().catch(() => null)) as
+        | ({
+            totalSnapshotsCreated?: number;
+            platforms?: Array<{
+              platform: SmmPlatform;
+              connected: boolean;
+              postsSynced: number;
+              snapshotsCreated: number;
+              warning?: string;
+            }>;
+          } & ApiProblemBody)
+        | null;
+
+      if (!response.ok) {
+        setBannerError(
+          readProblemMessage(
+            body,
+            "Unable to sync analytics from connected platforms right now."
+          )
+        );
+        return;
+      }
+
+      if (body?.platforms) {
+        setConnectedSyncSummary(body.platforms);
+      }
+
+      const connectedCount =
+        body?.platforms?.filter((p) => p.connected).length ?? 0;
+      const created = body?.totalSnapshotsCreated ?? 0;
+      setBannerMessage(
+        connectedCount === 0
+          ? "No social accounts are connected yet. Connect YouTube, Instagram, or TikTok in Settings to sync automatically."
+          : `Synced ${created} new metric snapshot(s) across ${connectedCount} connected platform(s).`
+      );
+      await refreshActivityFromServer();
+    } catch {
+      setBannerError("Network error while syncing connected platforms.");
+    } finally {
+      setSyncingConnected(false);
+    }
+  }
+
   async function handleGenerateRetrospective() {
     if (!canEdit) return;
     setLoadingRetro(true);
@@ -776,6 +842,26 @@ export function ActivityWorkspace({
             <>
               <button
                 type="button"
+                onClick={() => void handleSyncConnectedPlatforms()}
+                disabled={syncingConnected}
+                title={
+                  connectedPlatforms.length > 0
+                    ? `Pull latest metrics from ${connectedPlatforms.length} connected platform(s)`
+                    : "Pull live metrics from connected YouTube, Instagram, and TikTok accounts"
+                }
+                className="btn-secondary text-xs"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${syncingConnected ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+                {syncingConnected
+                  ? "Syncing platforms..."
+                  : "Sync connected platforms"}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => void handleSyncYouTube()}
                 disabled={syncingYoutube}
                 title={
@@ -843,6 +929,33 @@ export function ActivityWorkspace({
           >
             Dismiss
           </button>
+        </div>
+      )}
+
+      {connectedSyncSummary && (
+        <div
+          aria-label="Connected platform sync results"
+          className="flex flex-wrap items-center gap-2"
+        >
+          {connectedSyncSummary.map((item) => (
+            <span
+              key={item.platform}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
+                item.warning
+                  ? "border-[#f2dca8] bg-[#fdf4e3] text-[#8a5208]"
+                  : item.connected
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]"
+              }`}
+            >
+              {PLATFORM_META[item.platform].label}:{" "}
+              {item.connected
+                ? `${item.snapshotsCreated} synced`
+                : item.warning
+                  ? "Reconnect required"
+                  : "Not connected"}
+            </span>
+          ))}
         </div>
       )}
 
@@ -1040,9 +1153,7 @@ export function ActivityWorkspace({
                           strokeWidth="2"
                         >
                           <title>
-                            {PLATFORM_META[platform].label} on{" "}
-                            {formatShortDay(pt.date)}:{" "}
-                            {formatNumber(pt.value)} views
+                            {`${PLATFORM_META[platform].label} on ${formatShortDay(pt.date)}: ${formatNumber(pt.value)} views`}
                           </title>
                         </circle>
                       ) : null
@@ -1280,6 +1391,7 @@ export function ActivityWorkspace({
                 <th className="px-3 py-3">Campaign</th>
                 <th className="px-3 py-3">Status</th>
                 <th className="px-3 py-3 text-right">Views</th>
+                <th className="px-3 py-3 text-right">Reach</th>
                 <th className="px-3 py-3 text-right">Likes</th>
                 <th className="px-3 py-3 text-right">Comments</th>
                 <th className="px-3 py-3 text-right">Shares</th>
@@ -1291,7 +1403,7 @@ export function ActivityWorkspace({
               {filteredPosts.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={canEdit ? 10 : 9}
+                    colSpan={canEdit ? 11 : 10}
                     className="px-4 py-10 text-center text-sm text-[var(--ink-muted)]"
                   >
                     No videos match your current filters.
@@ -1356,6 +1468,11 @@ export function ActivityWorkspace({
                       </td>
                       <td className="px-3 py-3 text-right font-mono text-xs tabular-nums text-[var(--ink)]">
                         {snap ? formatNumber(snap.views) : "—"}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono text-xs tabular-nums text-[var(--ink-secondary)]">
+                        {snap && typeof snap.reach === "number"
+                          ? formatNumber(snap.reach)
+                          : "—"}
                       </td>
                       <td className="px-3 py-3 text-right font-mono text-xs tabular-nums text-[var(--ink-secondary)]">
                         {snap ? formatNumber(snap.likes) : "—"}

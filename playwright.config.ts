@@ -36,10 +36,14 @@ export default defineConfig({
       },
     },
   ],
-  webServer: {
-    command: "npm run start -- -H 0.0.0.0 -p 3000",
-    url: "http://127.0.0.1:3000/login",
-    reuseExistingServer: true,
-    timeout: 60_000,
-  },
+  ...(process.env.BASE_URL
+    ? {}
+    : {
+        webServer: {
+          command: "npm run start -- -H 0.0.0.0 -p 3000",
+          url: "http://127.0.0.1:3000/login",
+          reuseExistingServer: true,
+          timeout: 60_000,
+        },
+      }),
 });

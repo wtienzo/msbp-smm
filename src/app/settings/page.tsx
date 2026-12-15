@@ -4,6 +4,7 @@ import { isYouTubeSyncConfigured } from "@/lib/smm/analytics";
 import { safeJsonParse } from "@/lib/smm/api-helpers";
 import { getAiProviderStatus } from "@/lib/smm/gemini";
 import { getMediaStorageStatus } from "@/lib/smm/media-storage";
+import { listWorkspaceSocialAccounts } from "@/lib/smm/social/oauth-providers";
 import { getWorkspaceContext } from "@/lib/smm/workspace-context";
 import { SettingsWorkspace } from "@/components/settings/SettingsWorkspace";
 
@@ -19,9 +20,8 @@ export default async function SettingsPage() {
   const context = await getWorkspaceContext();
   const isAdmin = context.user.role === "workspace_admin";
 
-  const { users, categories } = await withTenantRls(
-    context.tenantId,
-    async (tx) => {
+  const [{ users, categories }, socialAccounts] = await Promise.all([
+    withTenantRls(context.tenantId, async (tx) => {
       const [workspaceUsers, trendCategories] = await Promise.all([
         isAdmin
           ? tx.workspaceUser.findMany({
@@ -75,8 +75,9 @@ export default async function SettingsPage() {
           hashtagCount: c._count.trackedHashtags,
         })),
       };
-    }
-  );
+    }),
+    listWorkspaceSocialAccounts(context.tenantId),
+  ]);
 
   const integrations = {
     aiProvider: getAiProviderStatus(),
@@ -92,6 +93,7 @@ export default async function SettingsPage() {
       initialWorkspaces={context.workspaces}
       initialUsers={users}
       initialCategories={categories}
+      initialSocialAccounts={socialAccounts}
       integrations={integrations}
     />
   );

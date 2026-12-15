@@ -108,6 +108,7 @@ export async function GET(request: NextRequest) {
               take: 1,
               select: {
                 views: true,
+                reach: true,
                 likes: true,
                 comments: true,
                 shares: true,
@@ -129,6 +130,7 @@ export async function GET(request: NextRequest) {
             platform: true,
             source: true,
             views: true,
+            reach: true,
             likes: true,
             comments: true,
             shares: true,
@@ -169,6 +171,7 @@ export async function GET(request: NextRequest) {
 
     // Aggregate KPIs & platform breakdown from the latest snapshot per post (prevents double-counting)
     let totalViews = 0;
+    let totalReach = 0;
     let totalLikes = 0;
     let totalComments = 0;
     let totalShares = 0;
@@ -181,6 +184,7 @@ export async function GET(request: NextRequest) {
       {
         posts: number;
         views: number;
+        reach: number;
         likes: number;
         comments: number;
         shares: number;
@@ -195,6 +199,7 @@ export async function GET(request: NextRequest) {
 
       trackedPostCount += 1;
       totalViews += latest.views;
+      totalReach += latest.reach ?? 0;
       totalLikes += latest.likes;
       totalComments += latest.comments;
       totalShares += latest.shares;
@@ -204,6 +209,7 @@ export async function GET(request: NextRequest) {
       const entry = platformMap.get(post.platform) ?? {
         posts: 0,
         views: 0,
+        reach: 0,
         likes: 0,
         comments: 0,
         shares: 0,
@@ -212,6 +218,7 @@ export async function GET(request: NextRequest) {
       };
       entry.posts += 1;
       entry.views += latest.views;
+      entry.reach += latest.reach ?? 0;
       entry.likes += latest.likes;
       entry.comments += latest.comments;
       entry.shares += latest.shares;
@@ -231,6 +238,7 @@ export async function GET(request: NextRequest) {
         platform,
         posts: agg.posts,
         views: agg.views,
+        reach: agg.reach,
         likes: agg.likes,
         comments: agg.comments,
         shares: agg.shares,
@@ -330,6 +338,7 @@ export async function GET(request: NextRequest) {
               id: latest.id,
               source: latest.source,
               views: latest.views,
+              reach: latest.reach,
               likes: latest.likes,
               comments: latest.comments,
               shares: latest.shares,
@@ -344,6 +353,7 @@ export async function GET(request: NextRequest) {
           id: s.id,
           source: s.source,
           views: s.views,
+          reach: s.reach,
           likes: s.likes,
           comments: s.comments,
           shares: s.shares,
@@ -363,6 +373,7 @@ export async function GET(request: NextRequest) {
         windowDays: days,
         kpis: {
           totalViews,
+          totalReach,
           totalLikes,
           totalComments,
           totalShares,

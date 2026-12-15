@@ -10,6 +10,7 @@ import {
   type SmmPlatform,
   validatePlatformHashtags,
 } from "@/lib/smm/post-studio";
+import { listWorkspaceSocialAccounts } from "@/lib/smm/social/oauth-providers";
 import { getWorkspaceContext } from "@/lib/smm/workspace-context";
 import {
   CalendarWorkspace,
@@ -50,9 +51,8 @@ export default async function CalendarPage({
     searchParams,
   ]);
 
-  const { posts, campaigns } = await withTenantRls(
-    context.tenantId,
-    async (tx) => {
+  const [{ posts, campaigns }, socialAccounts] = await Promise.all([
+    withTenantRls(context.tenantId, async (tx) => {
       const [postRows, campaignRows] = await Promise.all([
         tx.scheduledPost.findMany({
           where: { tenantId: context.tenantId },
@@ -83,6 +83,10 @@ export default async function CalendarPage({
         postRows.map(async (row) => {
           const platform = normalizePlatform(row.platform);
           const hashtags = safeJsonParse<string[]>(row.hashtagsJson, []);
+          const platformOptions = safeJsonParse<Record<string, unknown>>(
+            row.platformOptionsJson,
+            {}
+          );
           const hashtagValidation = validatePlatformHashtags(
             platform,
             hashtags
@@ -129,6 +133,12 @@ export default async function CalendarPage({
             cta: row.cta,
             externalPostId: row.externalPostId,
             externalPostUrl: row.externalPostUrl,
+            platformJobId: row.platformJobId,
+            publishAttempts: row.publishAttempts,
+            nextRetryAt: row.nextRetryAt ? row.nextRetryAt.toISOString() : null,
+            publishedCapability: row.publishedCapability,
+            platformOptions,
+            lastError: row.lastError,
             metricSnapshotCount: row._count.metricSnapshots,
           };
         })
@@ -138,8 +148,9 @@ export default async function CalendarPage({
         posts: serializedPosts,
         campaigns: campaignRows as CalendarCampaignOption[],
       };
-    }
-  );
+    }),
+    listWorkspaceSocialAccounts(context.tenantId),
+  ]);
 
   const storageStatus = getMediaStorageStatus();
   const initialCampaignId =
@@ -168,6 +179,7 @@ export default async function CalendarPage({
       }}
       initialPosts={posts}
       initialCampaigns={campaigns}
+      socialAccounts={socialAccounts}
       storageStatus={{
         activeProvider: storageStatus.activeUploadProvider,
         directUploadAvailable:

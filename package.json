@@ -16,6 +16,7 @@
     "test:ai": "tsx scripts/verify-ai-studio.ts",
     "test:calendar": "tsx scripts/verify-calendar-media.ts",
     "test:activity": "tsx scripts/verify-activity.ts",
+    "test:social": "tsx scripts/verify-phase2-social.ts",
     "test:pw": "playwright test"
   },
   "prisma": {

@@ -36,10 +36,11 @@ model Workspace {
   mediaAssets         MediaAsset[]
   scheduledPosts      ScheduledPost[]
   metricSnapshots     PostMetricSnapshot[]
-  socialConnections   SocialAccountConnection[]
-  domainEvents        SmmDomainEvent[]
-  aiExecutionLogs     AiExecutionLog[]
-  idempotencyRecords  IdempotencyRecord[]
+  socialConnections       SocialAccountConnection[]
+  instagramHashtagQuotas  InstagramHashtagQuota[]
+  domainEvents            SmmDomainEvent[]
+  aiExecutionLogs         AiExecutionLog[]
+  idempotencyRecords      IdempotencyRecord[]
 }
 
 model WorkspaceUser {
@@ -286,11 +287,16 @@ model ScheduledPost {
   caption          String              @default("")
   hashtagsJson     String              @default("[]")
   cta              String              @default("")
-  externalPostId   String?
-  externalPostUrl  String?
-  lastError        String?
-  createdAt        DateTime            @default(now())
-  updatedAt        DateTime            @updatedAt
+  externalPostId      String?
+  externalPostUrl     String?
+  lastError           String?
+  publishAttempts     Int                 @default(0)
+  nextRetryAt         DateTime?
+  platformJobId       String?
+  publishedCapability String?             // assisted_manual | direct | inbox_draft
+  platformOptionsJson String              @default("{}")
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
 
   metricSnapshots PostMetricSnapshot[]
 
@@ -308,6 +314,7 @@ model PostMetricSnapshot {
   platform        String
   source          String        @default("manual") // youtube_api | instagram_api | tiktok_api | manual | csv_import
   views           Int           @default(0)
+  reach           Int?
   likes           Int           @default(0)
   comments        Int           @default(0)
   shares          Int           @default(0)
@@ -326,20 +333,38 @@ model PostMetricSnapshot {
 // ============================================================================
 
 model SocialAccountConnection {
-  id                String    @id @default(uuid())
-  tenantId          String
-  workspace         Workspace @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  platform          String    // youtube_shorts | tiktok | instagram_reels
-  accountHandle     String    @default("")
-  externalAccountId String    @default("")
-  status            String    @default("disconnected") // disconnected | pending_review | connected | expired
-  scopesJson        String    @default("[]")
-  encryptedTokens   String    @default("")
-  tokenExpiresAt    DateTime?
-  updatedAt         DateTime  @updatedAt
+  id                  String    @id @default(uuid())
+  tenantId            String
+  workspace           Workspace @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  platform            String    // youtube_shorts | tiktok | instagram_reels
+  accountHandle       String    @default("")
+  externalAccountId   String    @default("")
+  status              String    @default("disconnected") // disconnected | pending_review | connected | expired
+  publishCapability   String    @default("none") // none | inbox_draft | direct
+  scopesJson          String    @default("[]")
+  encryptedTokens     String    @default("")
+  accountMetadataJson String    @default("{}")
+  tokenExpiresAt      DateTime?
+  lastSyncedAt        DateTime?
+  lastError           String?
+  updatedAt           DateTime  @updatedAt
 
   @@unique([tenantId, platform])
   @@index([tenantId])
+}
+
+model InstagramHashtagQuota {
+  id             String    @id @default(uuid())
+  tenantId       String
+  workspace      Workspace @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  igAccountId    String
+  normalizedTag  String
+  igHashtagId    String
+  firstQueriedAt DateTime  @default(now())
+  lastQueriedAt  DateTime  @default(now())
+
+  @@unique([tenantId, igAccountId, normalizedTag])
+  @@index([tenantId, igAccountId, firstQueriedAt])
 }
 
 /// AsyncAPI v3 Event Bus / Outbox persistence (MSBP DomainEvent parity)

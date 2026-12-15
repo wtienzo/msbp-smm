@@ -66,6 +66,7 @@ DECLARE
     'ScheduledPost',
     'PostMetricSnapshot',
     'SocialAccountConnection',
+    'InstagramHashtagQuota',
     'SmmDomainEvent',
     'AiExecutionLog',
     'IdempotencyRecord'

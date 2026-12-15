@@ -10,6 +10,7 @@ import {
   recordHashtagSnapshotInTx,
   upsertHashtagCoOccurrenceDeltasInTx,
 } from "./hashtag-graph";
+import { refreshInstagramHashtagSignals } from "./social/ig-hashtag-radar";
 
 const FETCH_TIMEOUT_MS = 8_000;
 const GOOGLE_RSS_TTL_MINUTES = 120; // 2h TTL
@@ -58,6 +59,7 @@ export type TrendSourceName =
   | "google_news"
   | "youtube"
   | "reddit"
+  | "instagram_api"
   | "manual";
 
 export interface ParsedTrendItem {
@@ -1258,6 +1260,27 @@ export async function refreshWorkspaceTrends(
       correlationId: options?.correlationId,
       payload: hEvt,
     });
+  }
+
+  // 5b. Official Instagram Hashtag Discovery (gracefully skipped if Instagram isn't connected)
+  try {
+    const igRes = await refreshInstagramHashtagSignals(tenantId, {
+      maxTagsPerRun: 3,
+      fetchImpl: options?.fetchImpl,
+    });
+    if (igRes.connected) {
+      sourcesAttempted.push("instagram_api");
+      signalsCreated += igRes.signalsCreated;
+      signalsUpdated += igRes.signalsUpdated;
+      hashtagsUpdated += igRes.hashtagsUpdated;
+      if (igRes.warnings.length > 0) {
+        warnings.push(...igRes.warnings);
+      }
+    }
+  } catch {
+    warnings.push(
+      "Instagram hashtag discovery skipped due to a temporary upstream error."
+    );
   }
 
   return {

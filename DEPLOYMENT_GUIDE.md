@@ -61,3 +61,61 @@ This guide deploys **SMM Studio (`wtienzo/msbp-smm`)** independently of MSBP at 
    curl -s https://<your-app>.vercel.app/login | grep -i "SmmDemo2026" || echo "OK: no demo password in prod HTML"
    ```
 3. **Confirm GitHub Actions CI is green:** Every push to `main` validates Conventional Commits, PostgreSQL 16 `FORCE ROW LEVEL SECURITY`, all 6 backend/security verification suites, ESLint, TypeScript, production build, and Playwright Chromium E2E tests.
+
+---
+
+## 4. Phase 2 Operator Setup Guide — Direct Auto-Publishing, OAuth Vault & Live Analytics ($0/mo)
+
+Phase 2 runs at **$0/mo** using official first-party APIs (Google/YouTube, Meta Instagram Graph API v27, TikTok Content Posting & Display API) plus Upstash QStash's free tier (500 messages/day). All Phase 1 Assisted Manual Publish Kit workflows continue to work even if zero OAuth credentials are configured.
+
+### Step A: Upgrade an Existing Phase 1 Neon Database (Zero Data Loss)
+
+If you already deployed Phase 1 on Neon PostgreSQL 16:
+1. Open the **Neon SQL Editor** for your database (`neondb`).
+2. Paste and run [`prisma/sql/phase2-upgrade.sql`](./prisma/sql/phase2-upgrade.sql).
+   - Fully idempotent (`IF NOT EXISTS`), preserves all existing Phase 1 data and your `smm_app` password, and adds `InstagramHashtagQuota` with `FORCE ROW LEVEL SECURITY`.
+3. For a brand-new Neon database, use [`prisma/sql/neon-bootstrap.sql`](./prisma/sql/neon-bootstrap.sql) (already includes all 17 Phase 1 + Phase 2 tables and RLS policies).
+
+### Step B: Configure the Dedicated Token Encryption Key (Required for OAuth)
+
+1. Generate a fresh 32-byte key (completely separate from `SMM_AUTH_SECRET`):
+   ```bash
+   openssl rand -hex 32
+   ```
+2. Add `SMM_TOKEN_ENCRYPTION_KEY` in **Vercel → Project Settings → Environment Variables**.
+3. Ensure `SMM_SOCIAL_SANDBOX` is **unset** or `"false"` in Production.
+
+### Step C: Configure Cloudflare R2 for Direct Video Publishing (10 GB Free)
+
+Direct API publishing (`YouTube`, `Instagram Reels`, `TikTok`) requires raw video bytes or a direct `.mp4`/`.mov` URL — Google Drive, Dropbox, and Loom links return HTML viewer pages and are automatically blocked by the Media Delivery Gate (`422 ERR-4221`).
+1. Create a free Cloudflare R2 bucket and set `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` in Vercel.
+2. Add a CORS policy on the bucket allowing `PUT` and `GET` from `https://<your-app>.vercel.app`.
+
+### Step D: Connect Official Platform OAuth Apps ($0/mo)
+
+1. **YouTube Shorts (Google Cloud Console):**
+   - Enable **YouTube Data API v3** and **YouTube Analytics API**.
+   - Configure OAuth Consent Screen and create an **OAuth 2.0 Web Client**.
+   - Authorized redirect URI: `https://<your-app>.vercel.app/api/v1/social/oauth/youtube_shorts/callback`
+   - Add `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` in Vercel.
+   - *Note:* Until Google completes API audit verification, uploaded Shorts default to `private` (configurable in `/settings`).
+2. **Instagram Reels (Meta for Developers — Business/Creator Accounts Only):**
+   - Create a Meta App, add **Instagram Graph API** (`v27.0`), and link a Facebook Page connected to an **Instagram Business or Creator** account (personal accounts are rejected by Meta).
+   - Valid OAuth Redirect URI: `https://<your-app>.vercel.app/api/v1/social/oauth/instagram_reels/callback`
+   - Add `META_APP_ID`, `META_APP_SECRET`, and `META_GRAPH_API_VERSION="v27.0"` in Vercel.
+   - *Note:* SMM automatically enforces Meta's **30 unique hashtags per 7-day rolling window** cap via `InstagramHashtagQuota` and uses Graph v27 `views`/`reach` (never retired `plays`/`impressions`).
+3. **TikTok (TikTok for Developers):**
+   - Create a TikTok Developer App with **Login Kit**, **Display API** (`user.info.basic`, `video.list`), and **Content Posting API** (`video.upload`).
+   - Redirect URI: `https://<your-app>.vercel.app/api/v1/social/oauth/tiktok/callback`
+   - Add `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`, and keep `TIKTOK_DIRECT_POST_ENABLED="false"` (uses **Inbox Draft** mode via `FILE_UPLOAD` chunked transfer immediately with zero audit wait). Once TikTok approves Direct Post (`video.publish`), flip `TIKTOK_DIRECT_POST_ENABLED="true"`.
+
+### Step E: Schedule the 15-Minute Auto-Publish Worker (Upstash QStash — $0/mo Free Tier)
+
+Vercel Hobby cron is limited to 1×/day, so schedule due posts every 15 minutes using **Upstash QStash** (free tier includes 500 messages/day; 15-min interval uses 96/day):
+1. Sign up at [console.upstash.com](https://console.upstash.com) → **QStash**.
+2. Copy `QSTASH_CURRENT_SIGNING_KEY` and `QSTASH_NEXT_SIGNING_KEY` into Vercel Environment Variables.
+3. Create a QStash Schedule:
+   - Destination: `https://<your-app>.vercel.app/api/v1/cron/publish-due`
+   - Method: `POST`
+   - Cron: `*/15 * * * *`
+4. Alternatively, invoke `POST /api/v1/cron/publish-due` with `Authorization: Bearer <CRON_SECRET>` from any scheduler.

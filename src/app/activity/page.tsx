@@ -8,6 +8,7 @@ import {
   SMM_PLATFORMS,
   type SmmPlatform,
 } from "@/lib/smm/post-studio";
+import { listWorkspaceSocialAccounts } from "@/lib/smm/social/oauth-providers";
 import { getWorkspaceContext } from "@/lib/smm/workspace-context";
 import {
   ActivityWorkspace,
@@ -53,7 +54,7 @@ export default async function ActivityPage() {
   const context = await getWorkspaceContext();
   const windowStart = compute14DayWindowStart();
 
-  const [activityData, aiQuota] = await Promise.all([
+  const [activityData, aiQuota, socialAccounts] = await Promise.all([
     withTenantRls(context.tenantId, async (tx) => {
       const [postRows, recentSnapshots, campaignRows, categoryRows] =
         await Promise.all([
@@ -183,6 +184,7 @@ export default async function ActivityPage() {
                 id: latest.id,
                 source: latest.source,
                 views: latest.views,
+                reach: latest.reach ?? null,
                 likes: latest.likes,
                 comments: latest.comments,
                 shares: latest.shares,
@@ -272,7 +274,12 @@ export default async function ActivityPage() {
       };
     }),
     getWorkspaceAiQuotaStatus(context.tenantId),
+    listWorkspaceSocialAccounts(context.tenantId),
   ]);
+
+  const connectedPlatforms = socialAccounts
+    .filter((acc) => acc.status === "connected")
+    .map((acc) => acc.platform);
 
   return (
     <ActivityWorkspace
@@ -293,6 +300,7 @@ export default async function ActivityPage() {
       initialPlatformBreakdown={activityData.platformBreakdown}
       initialCampaigns={activityData.campaigns}
       initialCategories={activityData.categories}
+      connectedPlatforms={connectedPlatforms}
       youtubeSyncConfigured={isYouTubeSyncConfigured()}
       initialAiProvider={getAiProviderStatus()}
       initialAiQuota={aiQuota}

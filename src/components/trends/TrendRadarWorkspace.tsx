@@ -93,6 +93,12 @@ export interface TrendRadarWorkspaceProps {
     edges: HashtagGraphEdge[];
   };
   initialLastSyncAt: string | null;
+  instagramHashtagStatus?: {
+    connected: boolean;
+    handle: string;
+    used7d: number;
+    limit7d: number;
+  } | null;
 }
 
 type RadarTab = "general" | "category" | "hashtags";
@@ -105,6 +111,7 @@ const SOURCE_LABELS: Record<string, string> = {
   google_news: "Google News",
   youtube: "YouTube",
   reddit: "Reddit",
+  instagram_api: "Instagram hashtags",
   manual: "Manual",
 };
 
@@ -178,6 +185,7 @@ export function TrendRadarWorkspace({
   initialHashtags,
   initialGraph,
   initialLastSyncAt,
+  instagramHashtagStatus = null,
 }: TrendRadarWorkspaceProps) {
   const canMutate =
     currentUser.role === "workspace_admin" || currentUser.role === "marketer";
@@ -1085,6 +1093,12 @@ export function TrendRadarWorkspace({
               {formatTimestamp(lastSyncAt, workspace.timezone)}
             </strong>
           </span>
+          {instagramHashtagStatus?.connected && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent)]">
+              Instagram hashtags ({instagramHashtagStatus.used7d}/
+              {instagramHashtagStatus.limit7d} tags used in 7d)
+            </span>
+          )}
           <span>
             Active signals:{" "}
             <strong className="font-mono font-semibold text-[var(--ink)] tabular-nums">

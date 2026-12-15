@@ -155,6 +155,65 @@ async function main() {
     );
     console.log("  [PASS] Check 4/4: resolveLoginTenantIds resolved Workspace A via SECURITY DEFINER");
 
+    // 5. Phase 2 tables (SocialAccountConnection & InstagramHashtagQuota) enforce FORCE RLS under smm_app
+    const unscopedSocial = await prisma.socialAccountConnection.findMany();
+    const unscopedIgQuota = await prisma.instagramHashtagQuota.findMany();
+    assert.equal(
+      unscopedSocial.length,
+      0,
+      "Expected unscoped SocialAccountConnection.findMany() to fail closed (0 rows)"
+    );
+    assert.equal(
+      unscopedIgQuota.length,
+      0,
+      "Expected unscoped InstagramHashtagQuota.findMany() to fail closed (0 rows)"
+    );
+
+    let crossTenantSocialErr: unknown = null;
+    try {
+      await withTenantRls(wsA.id, async (tx) => {
+        await tx.socialAccountConnection.create({
+          data: {
+            tenantId: wsB.id,
+            platform: "youtube_shorts",
+            accountHandle: "@breach",
+            status: "connected",
+          },
+        });
+      });
+    } catch (error) {
+      crossTenantSocialErr = error;
+    }
+    assert.equal(
+      extractPgErrorCode(crossTenantSocialErr),
+      "42501",
+      "Expected cross-tenant SocialAccountConnection INSERT to fail with PostgreSQL 42501"
+    );
+
+    let crossTenantIgErr: unknown = null;
+    try {
+      await withTenantRls(wsA.id, async (tx) => {
+        await tx.instagramHashtagQuota.create({
+          data: {
+            tenantId: wsB.id,
+            igAccountId: "ig_breach",
+            normalizedTag: "smallbusiness",
+            igHashtagId: "17841562498105353",
+          },
+        });
+      });
+    } catch (error) {
+      crossTenantIgErr = error;
+    }
+    assert.equal(
+      extractPgErrorCode(crossTenantIgErr),
+      "42501",
+      "Expected cross-tenant InstagramHashtagQuota INSERT to fail with PostgreSQL 42501"
+    );
+    console.log(
+      "  [PASS] Check 5/5: SocialAccountConnection and InstagramHashtagQuota enforce FORCE RLS (42501)"
+    );
+
     // Verify cron admin helper can read across both workspaces for scheduled daily refresh
     const allCronCategories = await withCronAdminRls(async (tx) =>
       tx.trendCategory.findMany({ select: { tenantId: true } })
@@ -170,6 +229,8 @@ async function main() {
   } finally {
     if (wsBId) {
       await withTenantRls(wsBId, async (tx) => {
+        await tx.instagramHashtagQuota.deleteMany({ where: { tenantId: wsBId! } });
+        await tx.socialAccountConnection.deleteMany({ where: { tenantId: wsBId! } });
         await tx.trendCategory.deleteMany({ where: { tenantId: wsBId! } });
       }).catch(() => {});
       await prisma.workspace.delete({ where: { id: wsBId } }).catch(() => {});

@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import type { SmmRole } from "@/lib/smm/auth";
 import type { HashtagValidationResult, SmmPlatform } from "@/lib/smm/post-studio";
+import type { SanitizedSocialAccount } from "@/lib/smm/social/oauth-providers";
+import { DirectPublishControls } from "./DirectPublishControls";
 
 export interface CalendarCampaignOption {
   id: string;
@@ -69,6 +71,12 @@ export interface CalendarPostItem {
   cta: string;
   externalPostId: string | null;
   externalPostUrl: string | null;
+  platformJobId?: string | null;
+  publishAttempts?: number;
+  nextRetryAt?: string | null;
+  publishedCapability?: string | null;
+  platformOptions?: Record<string, unknown>;
+  lastError?: string | null;
   metricSnapshotCount: number;
 }
 
@@ -85,6 +93,7 @@ export interface CalendarWorkspaceProps {
   };
   initialPosts: CalendarPostItem[];
   initialCampaigns: CalendarCampaignOption[];
+  socialAccounts?: SanitizedSocialAccount[];
   storageStatus: {
     activeProvider: string;
     directUploadAvailable: boolean;
@@ -136,6 +145,10 @@ const STATUS_BADGES: Record<string, { label: string; className: string }> = {
   scheduled: {
     label: "Scheduled",
     className: "bg-[#e8f0fe] text-[#1e40af] border-[#bfdbfe]",
+  },
+  publishing: {
+    label: "Publishing",
+    className: "bg-[#e8f0fe] text-[#1e40af] border-[#93c5fd]",
   },
   published: {
     label: "Published",
@@ -365,6 +378,7 @@ export function CalendarWorkspace({
   workspace,
   initialPosts,
   initialCampaigns,
+  socialAccounts = [],
   storageStatus,
   initialCampaignId,
   initialPostId,
@@ -416,6 +430,9 @@ export function CalendarWorkspace({
   // New scheduled post modal state
   const [createOpen, setCreateOpen] = useState(false);
   const [newPlatform, setNewPlatform] = useState<SmmPlatform>("youtube_shorts");
+  const [newPublishMode, setNewPublishMode] = useState<
+    "assisted_manual" | "api_direct"
+  >("assisted_manual");
   const [newTitle, setNewTitle] = useState("");
   const [newCampaignId, setNewCampaignId] = useState(initialCampaignId);
   const [newScheduledFor, setNewScheduledFor] = useState(() =>
@@ -426,6 +443,11 @@ export function CalendarWorkspace({
   const [newCta, setNewCta] = useState("");
   const [creatingPost, setCreatingPost] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+
+  const socialAccountByPlatform = useMemo(
+    () => new Map(socialAccounts.map((acc) => [acc.platform, acc])),
+    [socialAccounts]
+  );
 
   const activePost = useMemo(
     () => posts.find((p) => p.id === activePostId) ?? null,
@@ -836,6 +858,7 @@ export function CalendarWorkspace({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           platform: newPlatform,
+          publishMode: newPublishMode,
           title: newTitle.trim(),
           campaignId: newCampaignId || null,
           scheduledFor: parsedDate.toISOString(),
@@ -1585,6 +1608,29 @@ export function CalendarWorkspace({
                 )}
               </section>
 
+              {/* Phase 2: Direct Auto-Publish Controls & Pre-flight Readiness */}
+              <DirectPublishControls
+                post={activePost}
+                account={socialAccountByPlatform.get(activePost.platform) ?? null}
+                canEdit={canEdit}
+                onPostUpdated={(updated) => {
+                  setPosts((prev) =>
+                    prev.map((p) =>
+                      p.id === updated.id
+                        ? {
+                            ...p,
+                            ...updated,
+                            scheduledFor: String(updated.scheduledFor),
+                            publishedAt: updated.publishedAt
+                              ? String(updated.publishedAt)
+                              : null,
+                          }
+                        : p
+                    )
+                  );
+                }}
+              />
+
               {/* 2. Copy-Ready Publish Kit */}
               <section className="space-y-3.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
                 <div className="flex items-center justify-between gap-2">
@@ -1898,6 +1944,32 @@ export function CalendarWorkspace({
                       className="input-field mt-1.5"
                     />
                   </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="new-post-publish-mode"
+                    className="block text-sm font-medium text-[var(--ink)]"
+                  >
+                    Publishing mode
+                  </label>
+                  <select
+                    id="new-post-publish-mode"
+                    value={newPublishMode}
+                    onChange={(e) =>
+                      setNewPublishMode(
+                        e.target.value as "assisted_manual" | "api_direct"
+                      )
+                    }
+                    className="input-field mt-1.5"
+                  >
+                    <option value="assisted_manual">
+                      Assisted manual (copy-ready publish kit)
+                    </option>
+                    <option value="api_direct">
+                      Direct auto-publish (via connected account)
+                    </option>
+                  </select>
                 </div>
 
                 <div>
